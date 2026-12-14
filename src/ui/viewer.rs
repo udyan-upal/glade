@@ -105,7 +105,11 @@ impl ViewerPane {
         let switcher = View::new(app)
             .row()
             .shrink(0.0)
-            .gap(1)
+            .gap(0)
+            .bg(theme::SURFACE)
+            .border(BorderStyle::Single)
+            .border_sides(Sides::LEFT | Sides::RIGHT)
+            .border_color(theme::BORDER)
             .child(&pill_file)
             .child(&pill_split)
             .child(&pill_unified)
@@ -421,16 +425,31 @@ impl ViewerPane {
                 self.sub_header.add(&right_col);
             }
             (ViewMode::UnifiedDiff, Some(diff)) => {
-                self.sub_header.add(
-                    &Text::new(
-                        app,
-                        format!("{} -> {} · Unified Diff", diff.left_label, diff.right_label),
-                    )
-                    .fg(theme::MUTED)
+                let row = View::new(app)
+                    .row()
+                    .width(Length::percent(100.0))
+                    .height(1)
                     .padding_x(1)
-                    .wrap(WrapMode::None)
-                    .truncate(true),
-                );
+                    .gap(1)
+                    .justify(Justify::SpaceBetween)
+                    .align_items(Align::Center)
+                    .overflow(Overflow::Hidden)
+                    .child(
+                        &Text::new(app, format!("{} → {}", diff.left_label, diff.right_label))
+                            .fg(theme::MUTED)
+                            .grow(1.0)
+                            .shrink(1.0)
+                            .min_width(0)
+                            .wrap(WrapMode::None)
+                            .truncate(true),
+                    )
+                    .child(
+                        &Text::new(app, "Unified Diff")
+                            .fg(theme::MUTED)
+                            .shrink(0.0)
+                            .wrap(WrapMode::None),
+                    );
+                self.sub_header.add(&row);
             }
             (ViewMode::Preview, _) => {
                 self.sub_header.add(
@@ -442,20 +461,44 @@ impl ViewerPane {
                 );
             }
             _ => {
-                let msg = if doc.abs_path.is_dir() {
-                    "Combined diff · read-only snapshot · r to refresh"
+                let (msg, show_count) = if doc.abs_path.is_dir() {
+                    ("Combined diff · read-only snapshot · r to refresh", false)
                 } else if doc.diff.is_some() {
-                    "Git gutter active · click changed line to peek · [d] switch"
+                    (
+                        "Git gutter active · click changed line to peek · [d] switch",
+                        true,
+                    )
                 } else {
-                    "Clean file · no uncommitted changes"
+                    ("Clean file · no uncommitted changes", true)
                 };
-                self.sub_header.add(
-                    &Text::new(app, msg)
-                        .fg(theme::MUTED)
-                        .padding_x(1)
-                        .wrap(WrapMode::None)
-                        .truncate(true),
-                );
+                let mut row = View::new(app)
+                    .row()
+                    .width(Length::percent(100.0))
+                    .height(1)
+                    .padding_x(1)
+                    .gap(1)
+                    .justify(Justify::SpaceBetween)
+                    .align_items(Align::Center)
+                    .overflow(Overflow::Hidden)
+                    .child(
+                        &Text::new(app, msg)
+                            .fg(theme::MUTED)
+                            .grow(1.0)
+                            .shrink(1.0)
+                            .min_width(0)
+                            .wrap(WrapMode::None)
+                            .truncate(true),
+                    );
+                if show_count && let FileLoadResult::Text(text) = &doc.content {
+                    let line_count = text.lines().count();
+                    row = row.child(
+                        &Text::new(app, format!("{line_count} lines"))
+                            .fg(theme::MUTED)
+                            .shrink(0.0)
+                            .wrap(WrapMode::None),
+                    );
+                }
+                self.sub_header.add(&row);
             }
         }
     }
@@ -875,7 +918,7 @@ fn style_pill(pill: &Text, active: bool, enabled: bool) {
             .attributes(Attributes::NONE);
     } else {
         pill.fg(theme::DIM)
-            .bg(theme::BG)
+            .bg(theme::SURFACE)
             .attributes(Attributes::DIM);
     }
 }
@@ -1460,9 +1503,10 @@ mod tests {
         let screen = app.text();
 
         assert!(
-            screen.contains("src/main.rs (HEAD) -> src/main.rs (Working) · Unified Diff"),
+            screen.contains("src/main.rs (HEAD) → src/main.rs (Working)"),
             "{screen}"
         );
+        assert!(screen.contains("Unified Diff"), "{screen}");
         assert!(screen.contains("@@ -1,2 +1,3 @@ fn main() {"), "{screen}");
         assert!(screen.contains("-     let x = old;"), "{screen}");
         assert!(screen.contains("+     let x = new;"), "{screen}");

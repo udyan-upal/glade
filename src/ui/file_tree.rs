@@ -42,7 +42,7 @@ impl FileTreePane {
             .height(1)
             .shrink(0.0)
             .width(Length::percent(100.0))
-            .bg(theme::SURFACE)
+            .bg(theme::BG)
             .padding_x(1)
             .gap(1)
             .justify(Justify::SpaceBetween)
@@ -101,7 +101,7 @@ impl FileTreePane {
         let title_spans = if active {
             vec![
                 "[1]".fg(theme::ACCENT).bold(),
-                " Files".fg(theme::FG).bold(),
+                " Files".fg(theme::ACCENT).bold(),
             ]
         } else {
             vec!["[1]".fg(theme::MUTED), " Files".fg(theme::MUTED)]
@@ -175,7 +175,7 @@ impl FileTreePane {
         };
         let label_span = if row.is_dir {
             if selected {
-                label.fg(theme::ACCENT).bold()
+                label.fg(theme::SELECT_FG).bold()
             } else {
                 label.fg(theme::ACCENT)
             }
