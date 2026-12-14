@@ -11,6 +11,10 @@ use opentui::prelude::*;
 use std::cell::RefCell;
 use std::path::Path;
 use std::rc::Rc;
+use std::time::Duration;
+
+/// Automatic background refresh interval for files, Git status, and active viewer content.
+pub const AUTO_REFRESH_INTERVAL: Duration = Duration::from_secs(5);
 
 struct UiController {
     app: App,
@@ -656,6 +660,14 @@ pub fn mount(app: &App, state: AppState) {
         };
         ctrl_resize.update_status_hints(width, is_git, commit_focused);
     });
+
+    let ctrl_auto_refresh = Rc::clone(&controller);
+    app.set_interval(AUTO_REFRESH_INTERVAL, move |_cx| {
+        let changed = ctrl_auto_refresh.state.borrow_mut().auto_refresh();
+        if changed {
+            ctrl_auto_refresh.render_all();
+        }
+    });
 }
 
 fn shorten_path(path: &Path) -> String {
@@ -999,6 +1011,77 @@ mod tests {
         let narrow = app.text();
         assert!(narrow.contains("2 items"), "narrow missing Pane [1] count:\n{narrow}");
         assert!(narrow.contains("1 changed"), "narrow clipped Pane [3] count:\n{narrow}");
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn auto_refresh_every_five_seconds_picks_up_external_changes_without_losing_commit_draft() {
+        use std::process::Command;
+
+        let dir = temp_dir("auto-refresh");
+        let run = |args: &[&str]| {
+            let status = Command::new("git")
+                .args(args)
+                .current_dir(&dir)
+                .status()
+                .expect("git command");
+            assert!(status.success(), "git {args:?} failed");
+        };
+        run(&["init", "-b", "main"]);
+        run(&["config", "user.name", "Tester"]);
+        run(&["config", "user.email", "tester@example.com"]);
+        fs::write(dir.join("main.rs"), "fn main() { let x = 1; }\n").unwrap();
+        run(&["add", "-A"]);
+        run(&["commit", "-m", "init"]);
+
+        let app = TestApp::new(140, 36);
+        let state = AppState::load(dir.clone());
+        mount(&app, state);
+
+        let before = app.text();
+        assert!(before.contains("Working tree clean"));
+        assert!(!before.contains("added_later.txt"));
+
+        // Focus commit input and type a draft message to verify auto-refresh doesn't wipe it.
+        app.press("c");
+        app.type_text("wip draft");
+
+        // Make external changes on disk without pressing `r`.
+        fs::write(dir.join("main.rs"), "fn main() { let x = 999; }\n").unwrap();
+        fs::write(dir.join("added_later.txt"), "hello auto refresh\n").unwrap();
+
+        // Advance 4 seconds: timer must NOT have fired yet.
+        app.advance(Duration::from_secs(4));
+        let at_4s = app.text();
+        assert!(
+            !at_4s.contains("added_later.txt"),
+            "should not refresh before 5s:\n{at_4s}"
+        );
+
+        // Advance 1 more second (total 5s): auto-refresh fires automatically!
+        app.advance(Duration::from_secs(1));
+        let at_5s = app.text();
+        assert!(
+            at_5s.contains("added_later.txt"),
+            "expected new file after 5s auto-refresh:\n{at_5s}"
+        );
+        assert!(
+            at_5s.contains("2 changed"),
+            "expected git changes updated after 5s auto-refresh:\n{at_5s}"
+        );
+        assert!(
+            at_5s.contains("let x = 999;"),
+            "expected open viewer reloaded after 5s auto-refresh:\n{at_5s}"
+        );
+        assert!(
+            at_5s.contains("wip draft"),
+            "commit draft should survive 5s auto-refresh:\n{at_5s}"
+        );
+        assert!(
+            !at_5s.contains("· refreshed"),
+            "background auto-refresh should stay quiet without spamming toast"
+        );
 
         let _ = fs::remove_dir_all(&dir);
     }

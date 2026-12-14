@@ -38,7 +38,7 @@ pub enum ViewMode {
     UnifiedDiff,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ViewerDocument {
     pub rel_path: String,
     pub abs_path: PathBuf,
@@ -359,7 +359,48 @@ impl AppState {
         self.toast = Some("refreshed".to_string());
     }
 
+    /// Quietly refresh file tree, Git status, and active viewer document for background polling.
+    /// Returns `true` if any visible data changed and the UI should re-render.
+    pub fn auto_refresh(&mut self) -> bool {
+        let prev_statuses = self.git_statuses_for_tree();
+        let prev_rows = self.tree.visible_rows(&prev_statuses);
+        let prev_tree_cursor = self.tree.cursor;
+        let prev_git_cursor = self.git_cursor;
+        let prev_git = self.git.as_ref().map(|g| {
+            (
+                g.workdir.clone(),
+                g.branch.clone(),
+                g.last_commit.clone(),
+                g.changes.clone(),
+            )
+        });
+        let prev_viewer = self.viewer.clone();
+
+        self.tree.refresh();
+        self.refresh_git_and_viewer();
+
+        let next_statuses = self.git_statuses_for_tree();
+        let next_rows = self.tree.visible_rows(&next_statuses);
+        let next_git = self.git.as_ref().map(|g| {
+            (
+                g.workdir.clone(),
+                g.branch.clone(),
+                g.last_commit.clone(),
+                g.changes.clone(),
+            )
+        });
+
+        prev_rows != next_rows
+            || prev_tree_cursor != self.tree.cursor
+            || prev_git_cursor != self.git_cursor
+            || prev_git != next_git
+            || prev_viewer != self.viewer
+    }
+
     fn refresh_git_and_viewer(&mut self) {
+        if self.git.is_none() {
+            self.git = GitRepo::detect(&self.root);
+        }
         if let Some(git) = &mut self.git {
             let prev_path = git.changes.get(self.git_cursor).map(|c| c.path.clone());
             git.refresh();
