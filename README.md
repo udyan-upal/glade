@@ -36,6 +36,31 @@ Built with **Rust** + [OpenTUI](https://opentui.com/docs/bindings/rust/) (`v0.9.
   - Works smoothly on plain non-Git directories (shows `"Not a git repository"` and hides the commit box).
 - **Auto-Refresh:** Quietly checks for file and Git changes every **5 seconds** without resetting scroll positions or interrupting a commit draft.
 
+## Resource Usage
+
+`glade` is a single statically-linked TUI binary — no daemon, no webview.
+
+Measured idle with `glade .` at the repo root (macOS 27.2.1, arm64, 16 GB RAM):
+
+| Metric | Value |
+| --- | --- |
+| Physical footprint | **~5.4 MB** |
+| RSS (footprint + shared pages) | **~9–10 MB** |
+| CPU | 0% while idle, single thread |
+| On-disk binary | 14 MB (OpenTUI linked statically) |
+
+Reproduce on your own machine:
+
+```sh
+pid=$(pgrep -x glade)
+ps -o rss= -p "$pid"          # RSS in KB
+vmmap --summary "$pid"        # look for "Physical footprint"
+```
+
+Values vary a little with repository size and platform. Note that macOS shows an
+enormous virtual size (~466 GB) for the process; nearly all of it is a single
+guard-region reservation and consumes no physical RAM.
+
 ## Installation
 
 ### Prerequisites
