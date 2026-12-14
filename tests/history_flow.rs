@@ -152,6 +152,10 @@ fn clicking_history_tab_shows_newest_commit_subject_and_short_hash() {
     let before = app.text();
     assert!(before.contains("Working tree clean"), "{before}");
     assert!(!before.contains(FIRST_SUBJECT), "{before}");
+    assert!(
+        before.contains("History (2)"),
+        "History count should be visible without opening the tab:\n{before}"
+    );
 
     click_history_tab(&app);
 

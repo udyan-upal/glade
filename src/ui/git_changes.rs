@@ -378,7 +378,7 @@ impl GitChangesPane {
             Some(git) => format!("Changes ({})", git.changes.len()),
             None => "Changes".to_string(),
         };
-        let history_full = if history.loaded {
+        let history_full = if history.loaded && git.is_some() {
             format!("History ({})", history.commits.len())
         } else {
             "History".to_string()

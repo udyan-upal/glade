@@ -120,6 +120,10 @@ impl AppState {
             preview_return_mode: None,
         };
         state.open_initial_document();
+        // Load the commit list eagerly so the History tab shows its count at launch.
+        if state.git.is_some() {
+            state.ensure_history_loaded();
+        }
         state
     }
 
@@ -613,7 +617,6 @@ impl AppState {
         match commit_res {
             Ok(info) => {
                 let msg = format!("committed {} {}", info.hash, info.subject);
-                self.history.loaded = false;
                 self.refresh_all();
                 self.toast = Some(msg.clone());
                 Ok(msg)
@@ -629,10 +632,8 @@ impl AppState {
     pub fn refresh_all(&mut self) {
         self.tree.refresh();
         self.refresh_git_and_viewer();
-        self.history.loaded = false;
-        if self.right_tab == RightTab::History {
-            self.reload_history();
-        }
+        // Keep the History tab count current even when it is not the active tab.
+        self.reload_history();
         self.toast = Some("refreshed".to_string());
     }
 
@@ -658,11 +659,8 @@ impl AppState {
         self.tree.refresh();
         self.refresh_git_and_viewer();
 
-        // An external commit moved HEAD: keep the open History list in sync.
-        if prev_head != self.current_head()
-            && self.right_tab == RightTab::History
-            && self.history.loaded
-        {
+        // An external commit moved HEAD: keep the History list (and its tab count) in sync.
+        if prev_head != self.current_head() && self.history.loaded {
             self.reload_history();
         }
 
@@ -717,6 +715,10 @@ impl AppState {
             } else {
                 self.git_cursor = self.git_cursor.min(git.changes.len() - 1);
             }
+        }
+        // A repo detected after launch still gets a History count without opening the tab.
+        if self.git.is_some() && !self.history.loaded {
+            self.ensure_history_loaded();
         }
         self.reload_viewer();
     }
@@ -1256,7 +1258,9 @@ mod tests {
         let dir = seeded_history_repo("history_load");
         let mut state = AppState::load(dir.clone());
         assert_eq!(state.right_tab, RightTab::Changes);
-        assert!(!state.history.loaded);
+        // Loaded eagerly so the tab count is visible before opening History.
+        assert!(state.history.loaded);
+        assert_eq!(state.history.commits.len(), 2);
 
         state.set_right_tab(RightTab::History);
         assert_eq!(state.right_tab, RightTab::History);
@@ -1381,7 +1385,7 @@ mod tests {
     }
 
     #[test]
-    fn revisiting_history_reloads_commits_made_while_another_tab_was_active() {
+    fn external_commit_keeps_inactive_history_and_tab_count_current() {
         let dir = temp_dir("history_revisit");
         run_git(&dir, &["init", "-b", "main"]);
         run_git(&dir, &["config", "user.name", "Test User"]);
@@ -1392,8 +1396,10 @@ mod tests {
         run_git(&dir, &["commit", "-m", "initial commit"]);
 
         let mut state = AppState::load(dir.clone());
-        state.set_right_tab(RightTab::History);
+        // The count is available immediately, before the History tab is opened.
+        assert!(state.history.loaded);
         assert_eq!(state.history.commits.len(), 1);
+        state.set_right_tab(RightTab::History);
 
         // Leave History; an external commit lands and auto-refresh runs.
         state.set_right_tab(RightTab::Changes);
@@ -1402,11 +1408,11 @@ mod tests {
         run_git(&dir, &["commit", "-m", "external while away"]);
         state.auto_refresh();
 
-        // The inactive History list stays lazy, but re-entering the tab refreshes it.
-        assert_eq!(state.history.commits.len(), 1);
-        state.set_right_tab(RightTab::History);
+        // History stays current even while the Changes tab is active.
         assert_eq!(state.history.commits.len(), 2);
         assert_eq!(state.history.commits[0].subject, "external while away");
+        state.set_right_tab(RightTab::History);
+        assert_eq!(state.history.commits.len(), 2);
 
         let _ = fs::remove_dir_all(&dir);
     }

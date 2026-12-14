@@ -906,6 +906,10 @@ mod tests {
             "missing Changes header:\n{screen}"
         );
         assert!(screen.contains("History"), "missing History tab:\n{screen}");
+        assert!(
+            screen.contains("History (1)"),
+            "History count should be visible before opening the tab:\n{screen}"
+        );
         assert!(screen.contains("glade"), "missing status badge:\n{screen}");
 
         // Narrow terminal sanity (100x28) should not panic, garble borders, or clip header counts.
