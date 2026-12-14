@@ -5,15 +5,13 @@ use crate::diff_model::{
     DiffData, DiffHunk, FileLineMeta, FileLoadResult, LineChange, SplitCell, SplitCellKind,
     TextSegment, UnifiedLine, UnifiedLineKind,
 };
+use crate::highlight::{self, HighlightedDoc};
 use crate::theme;
 use opentui::prelude::*;
-use opentui::syntax::{self, SyntaxTheme};
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
-use std::sync::OnceLock;
 
-const MAX_HIGHLIGHT_BYTES: usize = 256 * 1024;
 const EMPTY_FILL_WIDTH: usize = 120;
 
 /// Callbacks triggered by user interactions inside Pane [2].
@@ -452,13 +450,17 @@ impl ViewerPane {
         };
 
         match (effective_mode(doc), doc.diff.as_ref()) {
-            (ViewMode::SplitDiff, Some(diff)) => self.render_split_diff(app, diff),
-            (ViewMode::UnifiedDiff, Some(diff)) => self.render_unified_diff(app, diff),
+            (ViewMode::SplitDiff, Some(diff)) => {
+                self.render_split_diff(app, &doc.rel_path, diff);
+            }
+            (ViewMode::UnifiedDiff, Some(diff)) => {
+                self.render_unified_diff(app, &doc.rel_path, diff);
+            }
             _ => self.render_file_view(app, doc, text),
         }
     }
 
-    fn render_split_diff(&self, app: &App, diff: &DiffData) {
+    fn render_split_diff(&self, app: &App, rel_path: &str, diff: &DiffData) {
         if diff.split_rows.is_empty() {
             self.scroll_box.add(&build_centered_notice(
                 app,
@@ -468,6 +470,8 @@ impl ViewerPane {
             ));
             return;
         }
+
+        let (left_hl, right_hl) = highlight_diff_sides(rel_path, diff);
 
         let max_ln = diff
             .split_rows
@@ -479,8 +483,16 @@ impl ViewerPane {
         let ln_width = line_number_width(max_ln);
 
         for row in &diff.split_rows {
-            let left_cell = build_split_cell(app, &row.left, ln_width, false);
-            let right_cell = build_split_cell(app, &row.right, ln_width, true);
+            let left_cell =
+                build_split_cell(app, rel_path, &row.left, left_hl.as_ref(), ln_width, false);
+            let right_cell = build_split_cell(
+                app,
+                rel_path,
+                &row.right,
+                right_hl.as_ref(),
+                ln_width,
+                true,
+            );
             let row_view = View::new(app)
                 .row()
                 .width(Length::percent(100.0))
@@ -492,7 +504,7 @@ impl ViewerPane {
         }
     }
 
-    fn render_unified_diff(&self, app: &App, diff: &DiffData) {
+    fn render_unified_diff(&self, app: &App, rel_path: &str, diff: &DiffData) {
         if diff.hunks.is_empty() {
             self.scroll_box.add(&build_centered_notice(
                 app,
@@ -502,6 +514,8 @@ impl ViewerPane {
             ));
             return;
         }
+
+        let (left_hl, right_hl) = highlight_diff_sides(rel_path, diff);
 
         let max_ln = diff
             .hunks
@@ -531,8 +545,15 @@ impl ViewerPane {
             self.scroll_box.add(&hunk_row);
 
             for line in &hunk.lines {
-                self.scroll_box
-                    .add(&build_unified_line_row(app, line, ln_width, theme::BG));
+                self.scroll_box.add(&build_unified_line_row(
+                    app,
+                    rel_path,
+                    line,
+                    left_hl.as_ref(),
+                    right_hl.as_ref(),
+                    ln_width,
+                    theme::BG,
+                ));
             }
         }
     }
@@ -554,7 +575,7 @@ impl ViewerPane {
         }
 
         let ln_width = line_number_width(lines.len());
-        let highlighted = highlight_lines(&doc.rel_path, text);
+        let highlighted = highlight::highlight_document(&doc.rel_path, text);
 
         let mut meta_by_line: HashMap<usize, &FileLineMeta> = HashMap::new();
         if let Some(diff) = &doc.diff {
@@ -598,14 +619,8 @@ impl ViewerPane {
                 ),
             ];
 
-            if let Some(hl_line) = highlighted.as_ref().and_then(|hl| hl.get(idx)) {
-                for span in hl_line {
-                    let mut style = span.style;
-                    if style.fg.is_none() {
-                        style = style.fg(theme::FG);
-                    }
-                    spans.push(Span::styled(span.content.replace('\t', "    "), style));
-                }
+            if let Some(hl_spans) = highlighted.as_ref().and_then(|hl| hl.line_spans(idx)) {
+                spans.extend(hl_spans);
             } else {
                 spans.push(Span::styled(
                     raw_line.replace('\t', "    "),
@@ -653,12 +668,13 @@ impl ViewerPane {
                 && let Some(hunk) = find_hunk(diff, hid)
             {
                 rendered_peek = true;
-                self.scroll_box.add(&self.build_peek_box(app, hunk));
+                self.scroll_box
+                    .add(&self.build_peek_box(app, &doc.rel_path, diff, hunk));
             }
         }
     }
 
-    fn build_peek_box(&self, app: &App, hunk: &DiffHunk) -> View {
+    fn build_peek_box(&self, app: &App, rel_path: &str, diff: &DiffData, hunk: &DiffHunk) -> View {
         let peek_box = View::new(app)
             .column()
             .border(BorderStyle::Rounded)
@@ -736,10 +752,15 @@ impl ViewerPane {
             .unwrap_or(1);
         let ln_width = line_number_width(max_ln);
 
+        let (left_hl, right_hl) = highlight_diff_sides(rel_path, diff);
+
         for line in &hunk.lines {
             peek_box.add(&build_unified_line_row(
                 app,
+                rel_path,
                 line,
+                left_hl.as_ref(),
+                right_hl.as_ref(),
                 ln_width,
                 theme::DIFF_PEEK_BG,
             ));
@@ -795,7 +816,48 @@ fn build_centered_notice(app: &App, title: &str, subtitle: &str, title_color: Co
         )
 }
 
-fn build_split_cell(app: &App, cell: &SplitCell, ln_width: usize, show_divider: bool) -> View {
+fn highlight_diff_sides(
+    rel_path: &str,
+    diff: &DiffData,
+) -> (Option<HighlightedDoc>, Option<HighlightedDoc>) {
+    let mut left_lines: Vec<String> = Vec::new();
+    let mut right_lines: Vec<String> = Vec::new();
+    for row in &diff.split_rows {
+        if row.left.kind != SplitCellKind::Empty {
+            let text: String = row.left.segments.iter().map(|s| s.text.as_str()).collect();
+            left_lines.push(text);
+        }
+        if row.right.kind != SplitCellKind::Empty {
+            let text: String = row.right.segments.iter().map(|s| s.text.as_str()).collect();
+            right_lines.push(text);
+        }
+    }
+
+    let left_hl = if left_lines.is_empty() {
+        None
+    } else {
+        let mut joined = left_lines.join("\n");
+        joined.push('\n');
+        highlight::highlight_document(rel_path, &joined)
+    };
+    let right_hl = if right_lines.is_empty() {
+        None
+    } else {
+        let mut joined = right_lines.join("\n");
+        joined.push('\n');
+        highlight::highlight_document(rel_path, &joined)
+    };
+    (left_hl, right_hl)
+}
+
+fn build_split_cell(
+    app: &App,
+    rel_path: &str,
+    cell: &SplitCell,
+    hl: Option<&HighlightedDoc>,
+    ln_width: usize,
+    show_divider: bool,
+) -> View {
     let (cell_bg, gutter_bg, ln_fg, sign, sign_fg, word_bg) = match cell.kind {
         SplitCellKind::Context => (
             theme::BG,
@@ -860,7 +922,15 @@ fn build_split_cell(app: &App, cell: &SplitCell, ln_width: usize, show_divider: 
             Style::new().fg(sign_fg)
         };
         spans.push(Span::styled(sign, sign_style));
-        push_segments(&mut spans, &cell.segments, word_bg);
+        push_diff_segments(
+            &mut spans,
+            rel_path,
+            hl,
+            cell.line_no,
+            &cell.segments,
+            cell_bg,
+            word_bg,
+        );
     }
 
     View::new(app)
@@ -874,7 +944,10 @@ fn build_split_cell(app: &App, cell: &SplitCell, ln_width: usize, show_divider: 
 
 fn build_unified_line_row(
     app: &App,
+    rel_path: &str,
     line: &UnifiedLine,
+    left_hl: Option<&HighlightedDoc>,
+    right_hl: Option<&HighlightedDoc>,
     ln_width: usize,
     context_bg: Color,
 ) -> View {
@@ -923,7 +996,19 @@ fn build_unified_line_row(
         Style::new().fg(sign_fg)
     };
     spans.push(Span::styled(sign, sign_style));
-    push_segments(&mut spans, &line.segments, word_bg);
+    let (hl, line_no) = match line.kind {
+        UnifiedLineKind::Deleted => (left_hl, line.old_line),
+        UnifiedLineKind::Added | UnifiedLineKind::Context => (right_hl, line.new_line),
+    };
+    push_diff_segments(
+        &mut spans,
+        rel_path,
+        hl,
+        line_no,
+        &line.segments,
+        row_bg,
+        word_bg,
+    );
 
     View::new(app)
         .row()
@@ -935,73 +1020,22 @@ fn build_unified_line_row(
         .child(&Text::new(app, spans).wrap(WrapMode::None).truncate(true))
 }
 
-fn push_segments(spans: &mut Vec<Span<'static>>, segments: &[TextSegment], word_bg: Color) {
-    for seg in segments {
-        let text = seg.text.replace('\t', "    ");
-        if text.is_empty() {
-            continue;
-        }
-        let style = if seg.emphasized {
-            Style::new().fg(theme::SELECT_FG).bg(word_bg)
-        } else {
-            Style::new().fg(theme::FG)
-        };
-        spans.push(Span::styled(text, style));
+fn push_diff_segments(
+    spans: &mut Vec<Span<'static>>,
+    rel_path: &str,
+    hl: Option<&HighlightedDoc>,
+    line_no: Option<usize>,
+    segments: &[TextSegment],
+    base_bg: Color,
+    word_bg: Color,
+) {
+    if let Some(styled) = hl.and_then(|doc| doc.apply_to_diff_segments(line_no, segments, base_bg, word_bg)) {
+        spans.extend(styled);
+    } else if !segments.is_empty() {
+        spans.extend(highlight::highlight_diff_segments(
+            rel_path, segments, base_bg, word_bg,
+        ));
     }
-}
-
-fn tokyo_syntax_theme() -> &'static SyntaxTheme {
-    static THEME: OnceLock<SyntaxTheme> = OnceLock::new();
-    THEME.get_or_init(|| {
-        let fg = |hex: u32| Style::new().fg(Color::hex(hex));
-        let mut styles = SyntaxTheme::new().style("default", Style::new().fg(theme::FG));
-        for (names, style) in [
-            (
-                &["keyword", "keyword.operator", "conditional", "repeat", "include", "exception"][..],
-                fg(0xbb9af7),
-            ),
-            (&["string", "character", "markup.raw", "text.literal"], fg(0x9ece6a)),
-            (&["string.escape", "escape", "string.special", "string.regexp", "character.special"], fg(0x89ddff)),
-            (&["comment", "comment.documentation", "markup.quote"], fg(0x677196).italic()),
-            (&["number", "float", "boolean", "constant", "constant.builtin", "label", "markup.list"], fg(0xff9e64)),
-            (&["type", "type.builtin", "constructor", "module", "namespace", "attribute"], fg(0x2ac3de)),
-            (&["function", "function.method", "function.call", "method", "markup.heading", "text.title"], fg(0x7aa2f7)),
-            (&["function.macro", "function.builtin", "operator", "punctuation.special"], fg(0xe0af68)),
-            (&["property", "variable.member", "field", "tag", "variable.builtin"], fg(0x7dcfff)),
-            (&["markup.strong", "markup.bold", "text.strong"], Style::new().bold()),
-            (&["markup.italic", "text.emphasis"], Style::new().italic()),
-        ] {
-            for name in names {
-                styles.set(*name, style);
-            }
-        }
-        styles
-    })
-}
-
-fn highlight_lines(rel_path: &str, text: &str) -> Option<Vec<Vec<Span<'static>>>> {
-    if text.len() > MAX_HIGHLIGHT_BYTES {
-        return None;
-    }
-    let filetype = syntax::filetype_for_path(rel_path)?;
-    let raw_spans = syntax::highlight(text, filetype, tokyo_syntax_theme())?;
-    let mut lines: Vec<Vec<Span<'static>>> = vec![Vec::new()];
-    for span in raw_spans {
-        let mut parts = span.content.split('\n').peekable();
-        while let Some(part) = parts.next() {
-            let clean = part.strip_suffix('\r').unwrap_or(part);
-            if !clean.is_empty() {
-                lines
-                    .last_mut()
-                    .expect("non-empty lines")
-                    .push(Span::styled(clean.to_owned(), span.style));
-            }
-            if parts.peek().is_some() {
-                lines.push(Vec::new());
-            }
-        }
-    }
-    Some(lines)
 }
 
 fn find_hunk(diff: &DiffData, hunk_id: usize) -> Option<&DiffHunk> {
