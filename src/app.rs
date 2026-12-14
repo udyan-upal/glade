@@ -101,12 +101,29 @@ pub struct AppState {
 impl AppState {
     /// Load initial file tree, optional Git state, and auto-open the first changed file or root file.
     pub fn load(root: PathBuf) -> Self {
+        Self::load_internal(root, None)
+    }
+
+    /// Load `root` (typically the parent directory of `initial_file`), select `initial_file` in the
+    /// file tree, open it in the viewer, and focus Pane [2] (Viewer).
+    pub fn load_with_file(root: PathBuf, initial_file: PathBuf) -> Self {
+        Self::load_internal(root, Some(initial_file))
+    }
+
+    fn load_internal(root: PathBuf, initial_file: Option<PathBuf>) -> Self {
         let root = std::fs::canonicalize(&root).unwrap_or(root);
+        let initial_file =
+            initial_file.map(|f| std::fs::canonicalize(&f).unwrap_or(f));
         let tree = FileTree::open(&root);
         let git = GitRepo::detect(&root);
+        let initial_focus = if initial_file.is_some() {
+            FocusPane::Viewer
+        } else {
+            FocusPane::Files
+        };
         let mut state = Self {
             root,
-            focus: FocusPane::Files,
+            focus: initial_focus,
             tree,
             git,
             git_cursor: 0,
@@ -119,12 +136,42 @@ impl AppState {
             viewer_pinned: false,
             preview_return_mode: None,
         };
-        state.open_initial_document();
+        if let Some(abs_file) = initial_file {
+            state.open_initial_file(abs_file);
+        } else {
+            state.open_initial_document();
+        }
         // Load the commit list eagerly so the History tab shows its count at launch.
         if state.git.is_some() {
             state.ensure_history_loaded();
         }
         state
+    }
+
+    fn open_initial_file(&mut self, abs_file: PathBuf) {
+        let statuses = self.git_statuses_for_tree();
+        if let Some(tree_rel) = abs_to_rel(&self.root, &abs_file)
+            && self.tree.select_rel_path(&tree_rel, &statuses)
+        {
+            self.open_selected_tree_item(false);
+            return;
+        }
+        let repo_rel = self.repo_rel_for_abs(&abs_file);
+        let display_rel = repo_rel
+            .clone()
+            .or_else(|| abs_to_rel(&self.root, &abs_file))
+            .unwrap_or_else(|| {
+                abs_file
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_else(|| abs_file.to_string_lossy().into_owned())
+            });
+        if let (Some(git), Some(rel)) = (&self.git, repo_rel.as_deref())
+            && let Some(idx) = git.changes.iter().position(|c| c.path == rel)
+        {
+            self.git_cursor = idx;
+        }
+        self.open_document(display_rel, abs_file, repo_rel, false, None);
     }
 
     fn open_initial_document(&mut self) {
@@ -1437,6 +1484,47 @@ mod tests {
         assert_eq!(state.history.cursor, 0);
         state.history_back();
         assert_eq!(state.history.view, HistoryView::Commits);
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn load_with_file_opens_parent_dir_and_selects_target_file() {
+        let dir = temp_dir("load_with_file");
+        run_git(&dir, &["init", "-b", "main"]);
+        run_git(&dir, &["config", "user.name", "Test"]);
+        run_git(&dir, &["config", "user.email", "test@glade.local"]);
+
+        fs::write(dir.join("a_changed.txt"), "v1\n").unwrap();
+        fs::write(dir.join("target.json"), "{\"ok\": true}\n").unwrap();
+        fs::write(dir.join("z_last.txt"), "z\n").unwrap();
+        run_git(&dir, &["add", "-A"]);
+        run_git(&dir, &["commit", "-m", "init"]);
+
+        // Modify a_changed.txt so default load() would auto-open it instead of target.json.
+        fs::write(dir.join("a_changed.txt"), "v2\n").unwrap();
+
+        let state = AppState::load_with_file(dir.clone(), dir.join("target.json"));
+        assert_eq!(state.focus, FocusPane::Viewer);
+        let statuses = state.git_statuses_for_tree();
+        assert_eq!(
+            state
+                .tree
+                .selected_row(&statuses)
+                .map(|r| r.rel_path),
+            Some("target.json".to_string())
+        );
+        let viewer = state.viewer.as_ref().expect("target.json opened");
+        assert_eq!(viewer.rel_path, "target.json");
+        assert_eq!(viewer.mode, ViewMode::File);
+
+        // Opening a modified file directly selects it and opens in diff mode.
+        let mod_state = AppState::load_with_file(dir.clone(), dir.join("a_changed.txt"));
+        assert_eq!(mod_state.focus, FocusPane::Viewer);
+        let mod_viewer = mod_state.viewer.as_ref().expect("a_changed.txt opened");
+        assert_eq!(mod_viewer.rel_path, "a_changed.txt");
+        assert_eq!(mod_viewer.mode, mod_state.preferred_diff_mode);
+        assert!(mod_viewer.diff.is_some());
 
         let _ = fs::remove_dir_all(&dir);
     }

@@ -89,11 +89,12 @@ The installed binary links OpenTUI statically (`libopentui.a`), so `glade` runs 
 ## Usage
 
 ```sh
-glade .              # open current directory
-glade /path/to/repo  # open a specific directory or repository
-glade                # defaults to '.'
-glade --help         # print usage
-glade --version      # print version
+glade .                 # open current directory
+glade /path/to/repo     # open a specific directory or repository
+glade .mcp.json         # open a file along with its parent directory
+glade                   # defaults to '.'
+glade --help            # print usage
+glade --version         # print version
 ```
 
 ## Keybindings

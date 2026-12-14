@@ -44,15 +44,35 @@ where
     Ok(CliAction::Run(path.unwrap_or_else(|| PathBuf::from("."))))
 }
 
-fn validate_and_canonicalize(path: &Path) -> std::result::Result<PathBuf, String> {
+#[derive(Debug, PartialEq, Eq)]
+struct ResolvedTarget {
+    root: PathBuf,
+    initial_file: Option<PathBuf>,
+}
+
+fn resolve_target(path: &Path) -> std::result::Result<ResolvedTarget, String> {
     if !path.exists() {
         return Err(format!("path does not exist: {}", path.display()));
     }
-    if !path.is_dir() {
-        return Err(format!("not a directory: {}", path.display()));
+    let canonical = std::fs::canonicalize(path)
+        .map_err(|err| format!("failed to resolve {}: {err}", path.display()))?;
+    if canonical.is_dir() {
+        Ok(ResolvedTarget {
+            root: canonical,
+            initial_file: None,
+        })
+    } else if canonical.is_file() {
+        let parent = canonical
+            .parent()
+            .map(Path::to_path_buf)
+            .ok_or_else(|| format!("file has no parent directory: {}", path.display()))?;
+        Ok(ResolvedTarget {
+            root: parent,
+            initial_file: Some(canonical),
+        })
+    } else {
+        Err(format!("not a file or directory: {}", path.display()))
     }
-    std::fs::canonicalize(path)
-        .map_err(|err| format!("failed to resolve {}: {err}", path.display()))
 }
 
 fn print_help() {
@@ -65,7 +85,7 @@ USAGE:
     glade [OPTIONS] [PATH]
 
 ARGS:
-    [PATH]    Directory to open (defaults to current directory '.')
+    [PATH]    Directory or file to open (defaults to current directory '.')
 
 OPTIONS:
     -h, --help       Print help information
@@ -95,8 +115,8 @@ fn main() -> opentui::Result<()> {
         CliAction::Run(path) => path,
     };
 
-    let root = match validate_and_canonicalize(&target) {
-        Ok(root) => root,
+    let resolved = match resolve_target(&target) {
+        Ok(resolved) => resolved,
         Err(msg) => {
             eprintln!("glade: {msg}");
             std::process::exit(1);
@@ -104,7 +124,10 @@ fn main() -> opentui::Result<()> {
     };
 
     let app = App::new(AppOptions::default())?;
-    let state = AppState::load(root);
+    let state = match resolved.initial_file {
+        Some(file) => AppState::load_with_file(resolved.root, file),
+        None => AppState::load(resolved.root),
+    };
     glade::ui::mount(&app, state);
     app.run()
 }
@@ -144,7 +167,7 @@ mod tests {
     }
 
     #[test]
-    fn validate_dir_rejects_missing_and_files() {
+    fn resolve_target_handles_dirs_files_and_missing_paths() {
         let nanos = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .unwrap()
@@ -154,9 +177,24 @@ mod tests {
         let file = base.join("sample.txt");
         std::fs::write(&file, "hello").unwrap();
 
-        assert!(validate_and_canonicalize(&base).is_ok());
-        assert!(validate_and_canonicalize(&file).is_err());
-        assert!(validate_and_canonicalize(&base.join("missing")).is_err());
+        let canon_base = std::fs::canonicalize(&base).unwrap();
+        let canon_file = std::fs::canonicalize(&file).unwrap();
+
+        assert_eq!(
+            resolve_target(&base),
+            Ok(ResolvedTarget {
+                root: canon_base.clone(),
+                initial_file: None,
+            })
+        );
+        assert_eq!(
+            resolve_target(&file),
+            Ok(ResolvedTarget {
+                root: canon_base,
+                initial_file: Some(canon_file),
+            })
+        );
+        assert!(resolve_target(&base.join("missing")).is_err());
 
         let _ = std::fs::remove_dir_all(&base);
     }
