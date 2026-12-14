@@ -1,0 +1,98 @@
+# repoview
+
+A fast, minimal terminal UI for browsing any directory or Git repository, viewing files and VS Code-style diffs, and staging/committing changes right from the terminal.
+
+Built with **Rust** + [OpenTUI](https://opentui.com/docs/bindings/rust/) (`v0.9.17`), styled with **Boxed** rounded panes and a **Tokyo Night** palette.
+
+```text
+╭─ [1] Files ──── 11 items ─╮╭─ [2] src/main.rs  +6 -2 ── [File|Split|Unified] ─╮╭─ [3] Git Changes 4 changed ─╮
+│ ▾ src/                    ││ src/main.rs (HEAD)      │ src/main.rs (Working)  ││ STAGED                  −all│
+│   ▾ ui/                   ││ 14 │                    │ 14 │                   ││ A src/git.rs          +17  −│
+│     mod.rs                ││ ░░ │ ░░░░░░░░░░░░░░░░░  │ 15 + let root = ...    ││ UNSTAGED                +all│
+│     viewer.rs             ││ 15 - let state = new()  │ 16 + let state = load()││ M src/main.rs      +6 -2  +│
+│   app.rs                  ││ 16 │                    │ 17 │                   ││ M PLAN.md          +5 -1  +│
+│   git.rs                A ││ 17 │ ui::mount(&app);   │ 18 │ ui::mount(&app);  ││ UNTRACKED               +all│
+│ ▶ main.rs               M ││                         │                        ││ ? notes.txt            +5  +│
+│ Cargo.toml                ││                         │                        │├─────────────────────────────┤
+│ PLAN.md                 M ││                         │                        ││ Commit message...           │
+│ notes.txt               ? ││                         │                        ││ [  ✓ Commit (1 staged)   ]  │
+│                           ││                         │                        ││ ● 002e9f0 feat: add quiet.. │
+╰───────────────────────────╯╰──────────────────────────────────────────────────╯╰─────────────────────────────╯
+ repoview  ~/path/to/repo  main            Tab pane  j/k move  d view  Space stage  c commit  r refresh  q quit
+```
+
+## Features
+
+- **`[1]` Files:** Lazy-loaded directory tree (dirs first, `.git/` skipped) with live Git status badges (`M`, `A`, `D`, `R`, `?`). Selecting a clean file opens `File` view; selecting a changed file opens its diff automatically.
+- **`[2]` Viewer (`File` · `Split` · `Unified`):**
+  - **Split Diff:** VS Code-style side-by-side view (`HEAD` vs Working Tree) with aligned lines, red/green gutters, spacer cells, and inline word-level highlights.
+  - **Unified Diff:** Compact inline diff with `@@` hunk headers and old/new line numbers.
+  - **File View:** Tree-sitter syntax highlighting, line numbers, VS Code-style colored git gutter bars, and click/`Enter` inline hunk peeks.
+  - Safe guardrails for binary files and files larger than 2 MiB.
+- **`[3]` Git Changes & Commit:**
+  - Grouped `STAGED`, `UNSTAGED`, and `UNTRACKED` list with `+N -M` line stats.
+  - Stage/unstage single files (`Space` or `+`/`−`) or all files (`a`/`u` or `+all`/`−all`).
+  - Docked commit box (`c` to focus, `Ctrl+Enter` or click to commit; auto-stages all if nothing is staged) with a 1-line latest commit preview.
+  - Works smoothly on plain non-Git directories (shows `"Not a git repository"` and hides the commit box).
+- **Auto-Refresh:** Quietly checks for file and Git changes every **5 seconds** without resetting scroll positions or interrupting a commit draft.
+
+## Installation
+
+### Prerequisites
+- Rust **1.90+** (`rustc` / `cargo`)
+- `git` on your `PATH` (optional — needed for Git panes)
+- macOS (`arm64` / `x64`) or Linux (`x64` / `arm64`)
+
+### Build & Install
+
+```sh
+git clone <repo-url> repoview
+cd repoview
+
+# 1. Fetch OpenTUI v0.9.17 native static library into vendor/opentui-native
+./scripts/fetch-opentui.sh
+
+# 2. Build and install the `repoview` binary into ~/.cargo/bin
+cargo install --path .
+```
+
+The installed binary links OpenTUI statically (`libopentui.a`), so `repoview` runs standalone from any directory.
+
+## Usage
+
+```sh
+repoview .              # open current directory
+repoview /path/to/repo  # open a specific directory or repository
+repoview                # defaults to '.'
+repoview --help         # print usage
+repoview --version      # print version
+```
+
+## Keybindings
+
+| Key | Scope | Action |
+| --- | --- | --- |
+| `Tab` / `Shift+Tab` or `1` `2` `3` | Global | Switch active pane |
+| `j` / `k` or `↓` / `↑` | Active pane | Move selection (Files / Git) or scroll (Viewer) |
+| `Ctrl+d` / `Ctrl+u` or `PgDn` / `PgUp` | Active pane | Half-page / page scroll |
+| `Enter` | Files / Git / Viewer | Toggle folder, open file/diff, or toggle hunk peek in File view |
+| `h` / `l` or `←` / `→` | Files | Collapse / expand folder |
+| `d` | Global | Cycle Viewer mode (`Split` → `Unified` → `File`) |
+| `Space` | Git Changes | Stage / unstage selected file |
+| `a` / `u` | Git Changes | Stage all / unstage all |
+| `c` | Global (Git repo) | Focus commit message box |
+| `Ctrl+Enter` | Commit box | Commit staged changes (or stage all & commit) |
+| `Esc` | Commit box / Peek | Exit commit input or close inline hunk peek |
+| `r` | Global | Force immediate refresh |
+| `q` / `Ctrl+c` | Global (non-input) | Quit |
+
+Mouse clicks are also supported across all three panes (selecting rows, clicking tree Git badges, switching `File`/`Split`/`Unified`, peeking hunks, staging/unstaging, and committing).
+
+## Development
+
+```sh
+./scripts/fetch-opentui.sh
+cargo test
+cargo clippy --all-targets -- -D warnings
+cargo run -- .
+```
