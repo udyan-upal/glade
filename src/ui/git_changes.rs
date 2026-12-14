@@ -1,7 +1,10 @@
 //! Pane [3]: tabbed Git Changes / History pane with a docked Commit box.
 
-use crate::app::{HistoryState, HistoryView, RightTab};
-use crate::git::{ChangeGroup, ChangedFile, CommitDetail, CommitFile, CommitSummary, GitRepo};
+use crate::app::{
+    ChangeFilter, ChangeRow, ChangeScope, CommitMode, HistoryState, HistoryView, RightMenu,
+    RightTab,
+};
+use crate::git::{CommitDetail, CommitFile, CommitSummary, GitRepo};
 use crate::theme;
 use opentui::prelude::*;
 use std::cell::Cell;
@@ -20,6 +23,17 @@ pub struct GitChangesCallbacks {
     pub on_open_commit: Rc<dyn Fn(usize)>,
     pub on_back_to_commits: Rc<dyn Fn()>,
     pub on_open_commit_file: Rc<dyn Fn(usize)>,
+    pub on_scope_change: Rc<dyn Fn(ChangeScope)>,
+    pub on_filter_change: Rc<dyn Fn(ChangeFilter)>,
+    pub on_toggle_menu: Rc<dyn Fn(RightMenu)>,
+    pub on_view_diff: Rc<dyn Fn()>,
+    pub on_set_group_staged: Rc<dyn Fn(bool, bool)>,
+    pub on_toggle_group_collapsed: Rc<dyn Fn(bool)>,
+    pub on_push: Rc<dyn Fn(bool)>,
+    pub on_commit_mode_change: Rc<dyn Fn(CommitMode)>,
+    pub on_toggle_commit_expanded: Rc<dyn Fn()>,
+    pub on_undo_commit: Rc<dyn Fn()>,
+    pub on_copy_last_hash: Rc<dyn Fn()>,
 }
 
 /// Everything Pane [3] needs to paint one frame.
@@ -30,6 +44,17 @@ pub struct GitChangesRender<'a> {
     pub commit_focused: bool,
     pub right_tab: RightTab,
     pub history: &'a HistoryState,
+    pub rows: &'a [ChangeRow],
+    pub tracked_count: usize,
+    pub untracked_count: usize,
+    pub totals: (usize, usize),
+    pub change_scope: ChangeScope,
+    pub change_filter: ChangeFilter,
+    pub commit_mode: CommitMode,
+    pub open_menu: Option<RightMenu>,
+    pub commit_expanded: bool,
+    pub tracked_collapsed: bool,
+    pub untracked_collapsed: bool,
 }
 
 /// Persistent widget handle for Pane [3] (Changes / History + Commit box).
@@ -39,14 +64,33 @@ pub struct GitChangesPane {
     tab_changes_label: Text,
     tab_history: View,
     tab_history_label: Text,
+    toolbar_top: View,
+    scope_label: Text,
+    scope_chevron: Text,
+    filter_btn: Text,
+    toolbar_bottom: View,
+    view_diff_label: Text,
+    stage_main_label: Text,
+    stage_chevron: Text,
+    menu_panel: View,
     non_git_state: View,
     scroll: ScrollBox,
+    branch_row: View,
+    branch_label: Text,
+    push_label: Text,
+    push_chevron: Text,
     commit_box: View,
     commit_input: Textarea,
+    commit_expand_btn: Text,
     commit_button: View,
     commit_btn_label: Text,
+    commit_chevron: Text,
     last_commit_text: Text,
+    last_undo_btn: Text,
+    last_copy_btn: Text,
     counts: Rc<Cell<(usize, usize)>>,
+    commit_mode_cell: Rc<Cell<CommitMode>>,
+    compact_cell: Rc<Cell<bool>>,
     /// Hash of the commit detail currently rendered (used to reset scroll when it changes).
     rendered_detail: Cell<Option<String>>,
     callbacks: GitChangesCallbacks,
@@ -115,6 +159,102 @@ impl GitChangesPane {
             .width(Length::percent(100.0))
             .bg(theme::BG);
 
+        // Toolbar row 1: scope dropdown + status filter.
+        let scope_label = Text::new(app, "Uncommitted")
+            .fg(theme::FG)
+            .wrap(WrapMode::None)
+            .truncate(true)
+            .selectable(false)
+            .mouse_pointer(MousePointer::POINTER);
+        let scope_chevron = Text::new(app, "⌄")
+            .fg(theme::MUTED)
+            .selectable(false)
+            .mouse_pointer(MousePointer::POINTER);
+        let scope_btn = View::new(app)
+            .row()
+            .shrink(1.0)
+            .min_width(0)
+            .gap(1)
+            .align_items(Align::Center)
+            .mouse_pointer(MousePointer::POINTER)
+            .child(&scope_label)
+            .child(&scope_chevron);
+
+        let filter_btn = Text::new(app, "▽")
+            .fg(theme::MUTED)
+            .bg(theme::SURFACE)
+            .selectable(false)
+            .mouse_pointer(MousePointer::POINTER);
+
+        let toolbar_top = View::new(app)
+            .row()
+            .height(1)
+            .shrink(0.0)
+            .width(Length::percent(100.0))
+            .padding_x(1)
+            .bg(theme::BG)
+            .justify(Justify::SpaceBetween)
+            .align_items(Align::Center)
+            .overflow(Overflow::Hidden)
+            .child(&scope_btn)
+            .child(&filter_btn);
+
+        // Toolbar row 2: View Diff + Stage All split button.
+        let view_diff_label = Text::new(app, "View Diff")
+            .fg(theme::GIT_MOD)
+            .wrap(WrapMode::None)
+            .truncate(true)
+            .shrink(1.0)
+            .min_width(0)
+            .selectable(false)
+            .mouse_pointer(MousePointer::POINTER);
+
+        let stage_main_label = Text::new(app, "Stage All")
+            .fg(theme::GIT_ADD)
+            .bold()
+            .selectable(false);
+        let stage_main = View::new(app)
+            .row()
+            .shrink(0.0)
+            .child(&stage_main_label)
+            .mouse_pointer(MousePointer::POINTER);
+        let stage_chevron = Text::new(app, "⌄")
+            .fg(theme::MUTED)
+            .bg(theme::SURFACE)
+            .selectable(false)
+            .mouse_pointer(MousePointer::POINTER);
+        let stage_split = View::new(app)
+            .row()
+            .shrink(0.0)
+            .gap(1)
+            .align_items(Align::Center)
+            .child(&stage_main)
+            .child(&stage_chevron);
+
+        let toolbar_bottom = View::new(app)
+            .row()
+            .height(1)
+            .shrink(0.0)
+            .width(Length::percent(100.0))
+            .padding_x(1)
+            .bg(theme::BG)
+            .justify(Justify::SpaceBetween)
+            .align_items(Align::Center)
+            .overflow(Overflow::Hidden)
+            .child(&view_diff_label)
+            .child(&stage_split);
+
+        // Inline dropdown sheet, rebuilt each frame for the open menu.
+        let menu_panel = View::new(app)
+            .column()
+            .width(Length::percent(100.0))
+            .shrink(0.0)
+            .bg(theme::SURFACE)
+            .border(BorderStyle::Single)
+            .border_sides(Sides::TOP | Sides::BOTTOM)
+            .border_color(theme::BORDER)
+            .visible(false);
+
         let non_git_state = View::new(app)
             .column()
             .grow(1.0)
@@ -142,6 +282,46 @@ impl GitChangesPane {
             .focusable(false)
             .scrollbar_colors(theme::MUTED, theme::SURFACE);
 
+        // Branch + push row above the commit box.
+        let branch_label = Text::new(app, "⎇ main")
+            .fg(theme::GIT_ADD)
+            .wrap(WrapMode::None)
+            .truncate(true)
+            .selectable(false);
+        let push_label = Text::new(app, "↑ 0 Push")
+            .fg(theme::MUTED)
+            .wrap(WrapMode::None)
+            .selectable(false);
+        let push_main = View::new(app)
+            .row()
+            .shrink(0.0)
+            .child(&push_label)
+            .mouse_pointer(MousePointer::POINTER);
+        let push_chevron = Text::new(app, "⌄")
+            .fg(theme::MUTED)
+            .bg(theme::SURFACE)
+            .selectable(false)
+            .mouse_pointer(MousePointer::POINTER);
+        let push_split = View::new(app)
+            .row()
+            .shrink(0.0)
+            .gap(1)
+            .align_items(Align::Center)
+            .child(&push_main)
+            .child(&push_chevron);
+        let branch_row = View::new(app)
+            .row()
+            .height(1)
+            .shrink(0.0)
+            .width(Length::percent(100.0))
+            .padding_x(1)
+            .bg(theme::BG)
+            .justify(Justify::SpaceBetween)
+            .align_items(Align::Center)
+            .overflow(Overflow::Hidden)
+            .child(&branch_label)
+            .child(&push_split);
+
         let commit_input = Textarea::new(app)
             .placeholder("Commit message... (Ctrl+Enter)")
             .placeholder_color(theme::MUTED)
@@ -149,11 +329,26 @@ impl GitChangesPane {
             .focused_colors(theme::SELECT_FG, theme::ACCENT_SOFT)
             .cursor_color(theme::ACCENT)
             .height(3)
-            .width(Length::percent(100.0))
+            .grow(1.0)
+            .min_width(0)
             .wrap(WrapMode::Word)
             .bind("ctrl+enter", EditorAction::Submit);
 
-        let commit_btn_label = Text::new(app, "✓ Nothing to commit")
+        let commit_expand_btn = Text::new(app, "⤢")
+            .fg(theme::MUTED)
+            .bg(theme::SURFACE)
+            .selectable(false)
+            .mouse_pointer(MousePointer::POINTER);
+        let commit_input_row = View::new(app)
+            .row()
+            .width(Length::percent(100.0))
+            .shrink(0.0)
+            .gap(1)
+            .align_items(Align::Start)
+            .child(&commit_input)
+            .child(&commit_expand_btn);
+
+        let commit_btn_label = Text::new(app, "Nothing to commit")
             .fg(theme::MUTED)
             .wrap(WrapMode::None)
             .truncate(true)
@@ -162,19 +357,67 @@ impl GitChangesPane {
         let commit_button = View::new(app)
             .row()
             .height(1)
-            .width(Length::percent(100.0))
+            .grow(1.0)
+            .shrink(1.0)
+            .min_width(0)
             .bg(theme::SURFACE)
             .justify(Justify::Center)
             .align_items(Align::Center)
             .overflow(Overflow::Hidden)
             .child(&commit_btn_label);
 
+        let commit_chevron = Text::new(app, "⌄")
+            .fg(theme::MUTED)
+            .bg(theme::SURFACE)
+            .selectable(false)
+            .mouse_pointer(MousePointer::POINTER);
+
+        let commit_action_row = View::new(app)
+            .row()
+            .height(1)
+            .shrink(0.0)
+            .width(Length::percent(100.0))
+            .gap(1)
+            .align_items(Align::Center)
+            .child(&commit_button)
+            .child(&commit_chevron);
+
         let last_commit_text = Text::new(app, "● (no commits yet)")
             .fg(theme::DIM)
             .height(1)
-            .width(Length::percent(100.0))
+            .grow(1.0)
+            .shrink(1.0)
+            .min_width(0)
             .wrap(WrapMode::None)
             .truncate(true);
+
+        let last_undo_btn = Text::new(app, "↶")
+            .fg(theme::MUTED)
+            .selectable(false)
+            .visible(false)
+            .mouse_pointer(MousePointer::POINTER);
+        let last_copy_btn = Text::new(app, "⧉")
+            .fg(theme::MUTED)
+            .selectable(false)
+            .visible(false)
+            .mouse_pointer(MousePointer::POINTER);
+        let last_commit_actions = View::new(app)
+            .row()
+            .shrink(0.0)
+            .gap(1)
+            .align_items(Align::Center)
+            .child(&last_undo_btn)
+            .child(&last_copy_btn);
+
+        let last_commit_row = View::new(app)
+            .row()
+            .height(1)
+            .width(Length::percent(100.0))
+            .gap(1)
+            .align_items(Align::Center)
+            .overflow(Overflow::Hidden)
+            .child(&last_commit_text)
+            .child(&last_commit_actions);
 
         let commit_box = View::new(app)
             .column()
@@ -186,9 +429,9 @@ impl GitChangesPane {
             .padding_x(1)
             .row_gap(1)
             .shrink(0.0)
-            .child(&commit_input)
-            .child(&commit_button)
-            .child(&last_commit_text);
+            .child(&commit_input_row)
+            .child(&commit_action_row)
+            .child(&last_commit_row);
 
         let container = View::new(app)
             .border(theme::BORDER_STYLE)
@@ -200,11 +443,17 @@ impl GitChangesPane {
             .overflow(Overflow::Hidden)
             .child(&tab_bar)
             .child(&tab_gap)
+            .child(&toolbar_top)
+            .child(&toolbar_bottom)
+            .child(&menu_panel)
             .child(&non_git_state)
             .child(&scroll)
+            .child(&branch_row)
             .child(&commit_box);
 
         let counts = Rc::new(Cell::new((0usize, 0usize)));
+        let commit_mode_cell = Rc::new(Cell::new(CommitMode::Tracked));
+        let compact_cell = Rc::new(Cell::new(false));
 
         let on_focus = Rc::clone(&callbacks.on_focus);
         container.on_mouse(move |_cx, event| {
@@ -255,16 +504,19 @@ impl GitChangesPane {
         });
 
         let counts_for_change = Rc::clone(&counts);
+        let mode_for_change = Rc::clone(&commit_mode_cell);
+        let compact_for_change = Rc::clone(&compact_cell);
         let btn_for_change = commit_button.clone();
         let label_for_change = commit_btn_label.clone();
         commit_input.on_change(move |_cx, text| {
-            let (total, staged) = counts_for_change.get();
+            let (total, _) = counts_for_change.get();
             update_commit_button_visual(
                 &btn_for_change,
                 &label_for_change,
                 total,
-                staged,
                 !text.trim().is_empty(),
+                mode_for_change.get(),
+                compact_for_change.get(),
             );
         });
 
@@ -293,20 +545,141 @@ impl GitChangesPane {
             }
         });
 
+        // Toolbar split buttons and dropdown triggers.
+        {
+            let on_focus_tb = Rc::clone(&callbacks.on_focus);
+            let on_menu = Rc::clone(&callbacks.on_toggle_menu);
+            let scope_for_click = scope_btn.clone();
+            scope_for_click.on_click(move |cx, _event| {
+                cx.stop_propagation();
+                on_focus_tb();
+                on_menu(RightMenu::Scope);
+            });
+        }
+        {
+            let on_focus_tb = Rc::clone(&callbacks.on_focus);
+            let on_menu = Rc::clone(&callbacks.on_toggle_menu);
+            filter_btn.on_click(move |cx, _event| {
+                cx.stop_propagation();
+                on_focus_tb();
+                on_menu(RightMenu::Filter);
+            });
+        }
+        {
+            let on_focus_tb = Rc::clone(&callbacks.on_focus);
+            let on_view = Rc::clone(&callbacks.on_view_diff);
+            view_diff_label.on_click(move |cx, _event| {
+                cx.stop_propagation();
+                on_focus_tb();
+                on_view();
+            });
+        }
+        {
+            let on_focus_tb = Rc::clone(&callbacks.on_focus);
+            let on_stage = Rc::clone(&callbacks.on_stage_all);
+            stage_main.on_click(move |cx, _event| {
+                cx.stop_propagation();
+                on_focus_tb();
+                on_stage();
+            });
+        }
+        {
+            let on_focus_tb = Rc::clone(&callbacks.on_focus);
+            let on_menu = Rc::clone(&callbacks.on_toggle_menu);
+            stage_chevron.on_click(move |cx, _event| {
+                cx.stop_propagation();
+                on_focus_tb();
+                on_menu(RightMenu::Stage);
+            });
+        }
+        {
+            let on_focus_tb = Rc::clone(&callbacks.on_focus);
+            let on_push = Rc::clone(&callbacks.on_push);
+            push_main.on_click(move |cx, _event| {
+                cx.stop_propagation();
+                on_focus_tb();
+                on_push(false);
+            });
+        }
+        {
+            let on_focus_tb = Rc::clone(&callbacks.on_focus);
+            let on_menu = Rc::clone(&callbacks.on_toggle_menu);
+            push_chevron.on_click(move |cx, _event| {
+                cx.stop_propagation();
+                on_focus_tb();
+                on_menu(RightMenu::Push);
+            });
+        }
+        {
+            let on_focus_tb = Rc::clone(&callbacks.on_focus);
+            let on_expand = Rc::clone(&callbacks.on_toggle_commit_expanded);
+            commit_expand_btn.on_click(move |cx, _event| {
+                cx.stop_propagation();
+                on_focus_tb();
+                on_expand();
+            });
+        }
+        {
+            let on_focus_tb = Rc::clone(&callbacks.on_focus);
+            let on_menu = Rc::clone(&callbacks.on_toggle_menu);
+            commit_chevron.on_click(move |cx, _event| {
+                cx.stop_propagation();
+                on_focus_tb();
+                on_menu(RightMenu::Commit);
+            });
+        }
+        {
+            let on_focus_tb = Rc::clone(&callbacks.on_focus);
+            let on_undo = Rc::clone(&callbacks.on_undo_commit);
+            last_undo_btn.on_click(move |cx, _event| {
+                cx.stop_propagation();
+                on_focus_tb();
+                on_undo();
+            });
+        }
+        {
+            let on_focus_tb = Rc::clone(&callbacks.on_focus);
+            let on_copy = Rc::clone(&callbacks.on_copy_last_hash);
+            last_copy_btn.on_click(move |cx, _event| {
+                cx.stop_propagation();
+                on_focus_tb();
+                on_copy();
+            });
+        }
+
         Self {
             container,
             tab_changes,
             tab_changes_label,
             tab_history,
             tab_history_label,
+            toolbar_top,
+            scope_label,
+            scope_chevron,
+            filter_btn,
+            toolbar_bottom,
+            view_diff_label,
+            stage_main_label,
+            stage_chevron,
+            menu_panel,
             non_git_state,
             scroll,
+            branch_row,
+            branch_label,
+            push_label,
+            push_chevron,
             commit_box,
             commit_input,
+            commit_expand_btn,
             commit_button,
             commit_btn_label,
+            commit_chevron,
             last_commit_text,
+            last_undo_btn,
+            last_copy_btn,
             counts,
+            commit_mode_cell,
+            compact_cell,
             rendered_detail: Cell::new(None),
             callbacks,
         }
@@ -329,27 +702,24 @@ impl GitChangesPane {
     }
 
     pub fn render(&self, app: &App, view: GitChangesRender<'_>) {
-        let GitChangesRender {
-            git,
-            git_cursor,
-            active,
-            commit_focused,
-            right_tab,
-            history,
-        } = view;
-        let border_color = if active || commit_focused {
+        let border_color = if view.active || view.commit_focused {
             theme::BORDER_ACTIVE
         } else {
             theme::BORDER
         };
         self.container.border_color(border_color);
+        self.commit_mode_cell.set(view.commit_mode);
 
-        let history_active = matches!(right_tab, RightTab::History);
-        self.render_tabs(app, git, history, history_active);
+        let history_active = matches!(view.right_tab, RightTab::History);
+        self.render_tabs(app, view.git, view.history, history_active, view.rows.len());
 
-        let Some(git) = git else {
+        let Some(git) = view.git else {
             self.non_git_state.visible(true);
             self.scroll.visible(false);
+            self.toolbar_top.visible(false);
+            self.toolbar_bottom.visible(false);
+            self.menu_panel.visible(false);
+            self.branch_row.visible(false);
             self.commit_box.visible(false);
             self.counts.set((0, 0));
             return;
@@ -357,13 +727,19 @@ impl GitChangesPane {
 
         self.non_git_state.visible(false);
         self.scroll.visible(true);
+        self.toolbar_top.visible(!history_active);
+        self.toolbar_bottom.visible(!history_active);
+        self.branch_row.visible(!history_active);
+        self.commit_box.visible(!history_active);
 
         if history_active {
-            self.commit_box.visible(false);
-            self.render_history(app, history, active);
+            self.menu_panel.visible(false);
+            self.render_history(app, view.history, view.active);
         } else {
-            self.commit_box.visible(true);
-            self.render_changes(app, git, git_cursor, active, commit_focused);
+            self.menu_panel.visible(view.open_menu.is_some());
+            self.render_toolbar(app, git, &view);
+            self.render_menu(app, &view);
+            self.render_changes(app, git, &view);
         }
     }
 
@@ -373,9 +749,10 @@ impl GitChangesPane {
         git: Option<&GitRepo>,
         history: &HistoryState,
         history_active: bool,
+        change_count: usize,
     ) {
         let changes_full = match git {
-            Some(git) => format!("Changes ({})", git.changes.len()),
+            Some(_) => format!("Changes ({change_count})"),
             None => "Changes".to_string(),
         };
         let history_full = if history.loaded && git.is_some() {
@@ -419,19 +796,223 @@ impl GitChangesPane {
         set_tab_label(&self.tab_history_label, history_label, history_active);
     }
 
-    fn render_changes(
-        &self,
-        app: &App,
-        git: &GitRepo,
-        git_cursor: usize,
-        active: bool,
-        commit_focused: bool,
-    ) {
-        let total = git.changes.len();
-        let staged = git.staged_count();
-        self.counts.set((total, staged));
+    fn render_toolbar(&self, app: &App, git: &GitRepo, view: &GitChangesRender<'_>) {
+        // Pane [3] is ~21% of the terminal; subtract borders and horizontal padding.
+        let pane_width = ((app.size().0 as f64 * 0.21).floor() as usize).max(8);
+        let inner_width = pane_width.saturating_sub(4);
+        let compact = inner_width < 24;
+        let show_stats = inner_width >= 16;
+        self.compact_cell.set(compact);
 
-        self.commit_box.border_color(if commit_focused {
+        let scope_text = if inner_width < 13 {
+            "Scope"
+        } else {
+            view.change_scope.label()
+        };
+        self.scope_label.set_text(scope_text.fg(theme::FG));
+        self.scope_chevron.set_text(
+            if matches!(view.open_menu, Some(RightMenu::Scope)) {
+                "⌃"
+            } else {
+                "⌄"
+            }
+            .fg(theme::MUTED),
+        );
+
+        let filter_active = !matches!(view.change_filter, ChangeFilter::All);
+        self.filter_btn.set_text(
+            "▽"
+                .fg(if filter_active {
+                    theme::ACCENT
+                } else {
+                    theme::MUTED
+                })
+                .bg(if filter_active {
+                    theme::ACCENT_SOFT
+                } else {
+                    theme::SURFACE
+                }),
+        );
+
+        let (additions, deletions) = view.totals;
+        let has_stats = additions > 0 || deletions > 0;
+        let diff_label = match (compact, has_stats && show_stats) {
+            (true, false) => "Diff".to_string(),
+            (true, true) => format!("Diff +{additions}-{deletions}"),
+            (false, false) => "View Diff".to_string(),
+            (false, true) => format!("View Diff +{additions} -{deletions}"),
+        };
+        self.view_diff_label.set_text(diff_label.fg(theme::GIT_MOD));
+
+        self.stage_main_label.set_text(
+            if compact { "Stage" } else { "Stage All" }
+                .fg(theme::GIT_ADD)
+                .bold(),
+        );
+        self.stage_chevron.set_text(
+            if matches!(view.open_menu, Some(RightMenu::Stage)) {
+                "⌃"
+            } else {
+                "⌄"
+            }
+            .fg(theme::MUTED),
+        );
+
+        self.branch_label
+            .set_text(format!("⎇ {}", git.branch).fg(theme::GIT_ADD));
+
+        let (push_text, push_color) = if git.upstream.is_some() {
+            let color = if git.ahead > 0 {
+                theme::GIT_ADD
+            } else {
+                theme::MUTED
+            };
+            (format!("↑ {} Push", git.ahead), color)
+        } else if compact {
+            ("↑ Push".to_string(), theme::GIT_MOD)
+        } else {
+            ("↑ Publish".to_string(), theme::GIT_MOD)
+        };
+        self.push_label.set_text(push_text.fg(push_color));
+        self.push_chevron.set_text(
+            if matches!(view.open_menu, Some(RightMenu::Push)) {
+                "⌃"
+            } else {
+                "⌄"
+            }
+            .fg(theme::MUTED),
+        );
+
+        self.commit_chevron.set_text(
+            if matches!(view.open_menu, Some(RightMenu::Commit)) {
+                "⌃"
+            } else {
+                "⌄"
+            }
+            .fg(theme::MUTED),
+        );
+        self.commit_expand_btn
+            .set_text(if view.commit_expanded { "⤡" } else { "⤢" }.fg(theme::MUTED));
+        self.commit_input
+            .height(if view.commit_expanded { 8 } else { 3 });
+    }
+
+    fn render_menu(&self, app: &App, view: &GitChangesRender<'_>) {
+        self.menu_panel.clear();
+        let Some(menu) = view.open_menu else {
+            return;
+        };
+
+        match menu {
+            RightMenu::Scope => {
+                for scope in [
+                    ChangeScope::Uncommitted,
+                    ChangeScope::Staged,
+                    ChangeScope::Unstaged,
+                ] {
+                    let on_scope = Rc::clone(&self.callbacks.on_scope_change);
+                    self.add_menu_row(
+                        app,
+                        scope.label(),
+                        view.change_scope == scope,
+                        Rc::new(move || on_scope(scope)),
+                    );
+                }
+            }
+            RightMenu::Filter => {
+                for filter in [
+                    ChangeFilter::All,
+                    ChangeFilter::Modified,
+                    ChangeFilter::Added,
+                    ChangeFilter::Deleted,
+                    ChangeFilter::Untracked,
+                ] {
+                    let on_filter = Rc::clone(&self.callbacks.on_filter_change);
+                    self.add_menu_row(
+                        app,
+                        filter.label(),
+                        view.change_filter == filter,
+                        Rc::new(move || on_filter(filter)),
+                    );
+                }
+            }
+            RightMenu::Stage => {
+                let on_stage = Rc::clone(&self.callbacks.on_stage_all);
+                self.add_menu_row(app, "Stage All", false, Rc::new(move || on_stage()));
+                let on_unstage = Rc::clone(&self.callbacks.on_unstage_all);
+                self.add_menu_row(app, "Unstage All", false, Rc::new(move || on_unstage()));
+            }
+            RightMenu::Push => {
+                let on_push = Rc::clone(&self.callbacks.on_push);
+                self.add_menu_row(app, "Push", false, Rc::new(move || on_push(false)));
+                let on_publish = Rc::clone(&self.callbacks.on_push);
+                self.add_menu_row(
+                    app,
+                    "Publish branch",
+                    false,
+                    Rc::new(move || on_publish(true)),
+                );
+            }
+            RightMenu::Commit => {
+                for mode in [CommitMode::Tracked, CommitMode::All] {
+                    let on_mode = Rc::clone(&self.callbacks.on_commit_mode_change);
+                    self.add_menu_row(
+                        app,
+                        mode.label(),
+                        view.commit_mode == mode,
+                        Rc::new(move || on_mode(mode)),
+                    );
+                }
+            }
+        }
+    }
+
+    fn add_menu_row(&self, app: &App, label: &str, checked: bool, action: Rc<dyn Fn()>) {
+        let text = Text::new(app, label.fg(theme::FG))
+            .bg(theme::SURFACE)
+            .wrap(WrapMode::None)
+            .truncate(true)
+            .grow(1.0)
+            .shrink(1.0)
+            .min_width(0)
+            .selectable(false);
+
+        let check = Text::new(app, if checked { "●" } else { " " })
+            .fg(theme::ACCENT)
+            .bg(theme::SURFACE)
+            .shrink(0.0)
+            .selectable(false);
+
+        let on_focus = Rc::clone(&self.callbacks.on_focus);
+        let row = View::new(app)
+            .row()
+            .height(1)
+            .width(Length::percent(100.0))
+            .padding_x(1)
+            .gap(1)
+            .bg(theme::SURFACE)
+            .justify(Justify::SpaceBetween)
+            .align_items(Align::Center)
+            .overflow(Overflow::Hidden)
+            .mouse_pointer(MousePointer::POINTER)
+            .child(&text)
+            .child(&check);
+        row.on_click(move |cx, _event| {
+            cx.stop_propagation();
+            on_focus();
+            action();
+        });
+        self.menu_panel.add(&row);
+    }
+
+    fn render_changes(&self, app: &App, git: &GitRepo, view: &GitChangesRender<'_>) {
+        let total = view.rows.len();
+        self.counts.set((total, 0));
+        let pane_width = ((app.size().0 as f64 * 0.21).floor() as usize).max(8);
+        let compact = pane_width.saturating_sub(4) < 24;
+        self.compact_cell.set(compact);
+
+        self.commit_box.border_color(if view.commit_focused {
             theme::BORDER_ACTIVE
         } else {
             theme::BORDER
@@ -442,8 +1023,9 @@ impl GitChangesPane {
             &self.commit_button,
             &self.commit_btn_label,
             total,
-            staged,
             has_msg,
+            view.commit_mode,
+            compact,
         );
 
         match &git.last_commit {
@@ -460,40 +1042,92 @@ impl GitChangesPane {
                     .set_text("● (no commits yet)".fg(theme::DIM));
             }
         }
+        self.last_undo_btn.visible(git.last_commit.is_some());
+        self.last_copy_btn.visible(git.last_commit.is_some());
 
         self.rendered_detail.set(None);
         self.scroll.clear();
-        if git.changes.is_empty() {
-            let empty = View::new(app)
-                .column()
-                .width(Length::percent(100.0))
-                .padding_y(2)
-                .align_items(Align::Center)
-                .child(&Text::new(app, "✓").fg(theme::GIT_ADD).bold())
-                .child(&Text::new(app, "Working tree clean").fg(theme::FG))
-                .child(&Text::new(app, "All changes committed").fg(theme::DIM));
-            self.scroll.add(&empty);
+        if view.rows.is_empty() {
+            if git.changes.is_empty() {
+                let empty = View::new(app)
+                    .column()
+                    .width(Length::percent(100.0))
+                    .padding_y(2)
+                    .align_items(Align::Center)
+                    .child(&Text::new(app, "✓").fg(theme::GIT_ADD).bold())
+                    .child(&Text::new(app, "Working tree clean").fg(theme::FG))
+                    .child(&Text::new(app, "All changes committed").fg(theme::DIM));
+                self.scroll.add(&empty);
+            } else {
+                let empty = View::new(app)
+                    .column()
+                    .width(Length::percent(100.0))
+                    .padding_y(2)
+                    .align_items(Align::Center)
+                    .child(&Text::new(app, "∅").fg(theme::DIM))
+                    .child(&Text::new(app, "No files match this scope/filter").fg(theme::MUTED));
+                self.scroll.add(&empty);
+            }
             return;
         }
 
-        let mut last_group: Option<ChangeGroup> = None;
+        let tracked_rows: Vec<&ChangeRow> = view.rows.iter().filter(|row| row.tracked).collect();
+        let untracked_rows: Vec<&ChangeRow> = view.rows.iter().filter(|row| !row.tracked).collect();
+
         let mut cursor_visual_row = 0usize;
         let mut visual_row = 0usize;
+        let mut visible_idx = 0usize;
 
-        for (idx, item) in git.changes.iter().enumerate() {
-            if last_group != Some(item.group) {
-                let header = self.build_group_header(app, item.group);
-                self.scroll.add(&header);
-                last_group = Some(item.group);
-                visual_row += 1;
-            }
-            let selected = idx == git_cursor;
-            if selected {
-                cursor_visual_row = visual_row;
-            }
-            let row = self.build_change_row(app, idx, item, selected, active);
-            self.scroll.add(&row);
+        if view.tracked_count > 0 {
+            let header = self.build_group_header(
+                app,
+                true,
+                view.tracked_count,
+                &tracked_rows,
+                view.tracked_collapsed,
+            );
+            self.scroll.add(&header);
             visual_row += 1;
+
+            if !view.tracked_collapsed {
+                for row in &tracked_rows {
+                    let selected = visible_idx == view.git_cursor;
+                    if selected {
+                        cursor_visual_row = visual_row;
+                    }
+                    let row_view =
+                        self.build_change_row(app, visible_idx, row, selected, view.active);
+                    self.scroll.add(&row_view);
+                    visual_row += 1;
+                    visible_idx += 1;
+                }
+            }
+        }
+
+        if view.untracked_count > 0 {
+            let header = self.build_group_header(
+                app,
+                false,
+                view.untracked_count,
+                &untracked_rows,
+                view.untracked_collapsed,
+            );
+            self.scroll.add(&header);
+            visual_row += 1;
+
+            if !view.untracked_collapsed {
+                for row in &untracked_rows {
+                    let selected = visible_idx == view.git_cursor;
+                    if selected {
+                        cursor_visual_row = visual_row;
+                    }
+                    let row_view =
+                        self.build_change_row(app, visible_idx, row, selected, view.active);
+                    self.scroll.add(&row_view);
+                    visual_row += 1;
+                    visible_idx += 1;
+                }
+            }
         }
 
         self.ensure_cursor_visible(cursor_visual_row);
@@ -648,45 +1282,65 @@ impl GitChangesPane {
         self.ensure_cursor_visible(4 + selected_idx);
     }
 
-    fn build_group_header(&self, app: &App, group: ChangeGroup) -> View {
-        let label = Text::new(app, group.label().fg(theme::MUTED).bold())
-            .bg(theme::BG)
-            .wrap(WrapMode::None)
-            .truncate(true)
-            .grow(1.0)
-            .shrink(1.0)
-            .selectable(false);
-
-        let (btn_text, btn_color) = match group {
-            ChangeGroup::Staged => ("−all", theme::GIT_DEL),
-            ChangeGroup::Unstaged | ChangeGroup::Untracked => ("+all", theme::GIT_ADD),
+    fn build_group_header(
+        &self,
+        app: &App,
+        tracked: bool,
+        count: usize,
+        rows: &[&ChangeRow],
+        collapsed: bool,
+    ) -> View {
+        let staged_count = rows
+            .iter()
+            .filter(|row| row.staged && !row.partially_staged)
+            .count();
+        let any_staged = rows.iter().any(|row| row.staged);
+        let next_stage = staged_count < rows.len();
+        let (check_glyph, check_color) = if staged_count == rows.len() {
+            ("☑", theme::GIT_ADD)
+        } else if any_staged {
+            ("◩", theme::GIT_MOD)
+        } else {
+            ("☐", theme::MUTED)
         };
 
-        let action_btn = Text::new(app, btn_text.fg(btn_color).bold())
+        let chevron = if collapsed { "▸" } else { "▾" };
+        let name = if tracked { "Tracked" } else { "Untracked" };
+        let label = Text::new(
+            app,
+            vec![
+                format!("{chevron} ").fg(theme::MUTED),
+                name.fg(theme::FG).bold(),
+                format!("  {count}").fg(theme::MUTED),
+            ],
+        )
+        .bg(theme::BG)
+        .grow(1.0)
+        .shrink(1.0)
+        .wrap(WrapMode::None)
+        .truncate(true)
+        .selectable(false);
+
+        let checkbox = Text::new(app, check_glyph.fg(check_color).bold())
             .bg(theme::BG)
             .shrink(0.0)
-            .wrap(WrapMode::None)
             .selectable(false)
             .mouse_pointer(MousePointer::POINTER);
 
-        let on_focus = Rc::clone(&self.callbacks.on_focus);
-        let on_stage_all = Rc::clone(&self.callbacks.on_stage_all);
-        let on_unstage_all = Rc::clone(&self.callbacks.on_unstage_all);
-        action_btn.on_click(move |cx, _event| {
+        let on_focus_check = Rc::clone(&self.callbacks.on_focus);
+        let on_set_group = Rc::clone(&self.callbacks.on_set_group_staged);
+        checkbox.on_click(move |cx, _event| {
             cx.stop_propagation();
-            on_focus();
-            match group {
-                ChangeGroup::Staged => on_unstage_all(),
-                ChangeGroup::Unstaged | ChangeGroup::Untracked => on_stage_all(),
-            }
+            on_focus_check();
+            on_set_group(tracked, next_stage);
         });
-        action_btn.on_mouse(move |cx, event| {
+        checkbox.on_mouse(move |cx, event| {
             if matches!(event.kind, MouseEventKind::Down(MouseButton::Left)) {
                 cx.stop_propagation();
             }
         });
 
-        View::new(app)
+        let header = View::new(app)
             .row()
             .height(1)
             .width(Length::percent(100.0))
@@ -695,20 +1349,30 @@ impl GitChangesPane {
             .justify(Justify::SpaceBetween)
             .align_items(Align::Center)
             .overflow(Overflow::Hidden)
+            .mouse_pointer(MousePointer::POINTER)
             .child(&label)
-            .child(&action_btn)
+            .child(&checkbox);
+
+        let on_focus = Rc::clone(&self.callbacks.on_focus);
+        let on_toggle = Rc::clone(&self.callbacks.on_toggle_group_collapsed);
+        header.on_click(move |_cx, _event| {
+            on_focus();
+            on_toggle(tracked);
+        });
+
+        header
     }
 
     fn build_change_row(
         &self,
         app: &App,
         idx: usize,
-        item: &ChangedFile,
+        row: &ChangeRow,
         selected: bool,
         active: bool,
     ) -> View {
         let row_bg = selection_bg(selected, active);
-        let status_color = theme::git_status_color(item.status);
+        let (glyph, status_color) = status_glyph(row.status);
         let path_color = if selected {
             theme::SELECT_FG
         } else {
@@ -718,11 +1382,11 @@ impl GitChangesPane {
         let left = Text::new(
             app,
             vec![
-                format!("{} ", item.status).fg(status_color).bold(),
+                format!("{glyph} ").fg(status_color).bold(),
                 if selected {
-                    item.path.clone().fg(path_color).bold()
+                    row.path.clone().fg(path_color).bold()
                 } else {
-                    item.path.clone().fg(path_color)
+                    row.path.clone().fg(path_color)
                 },
             ],
         )
@@ -740,7 +1404,7 @@ impl GitChangesPane {
             .bg(row_bg)
             .align_items(Align::Center);
 
-        if let Some(stats) = stat_spans(item.additions, item.deletions) {
+        if let Some(stats) = stat_spans(row.additions, row.deletions) {
             right.add(
                 &Text::new(app, stats)
                     .bg(row_bg)
@@ -749,33 +1413,34 @@ impl GitChangesPane {
             );
         }
 
-        let (stage_glyph, stage_color) = if item.staged {
-            ("−", theme::GIT_DEL)
+        let check_color = if row.partially_staged {
+            theme::GIT_MOD
+        } else if row.staged {
+            theme::GIT_ADD
         } else {
-            ("+", theme::GIT_ADD)
+            theme::MUTED
         };
-        let stage_btn = Text::new(app, stage_glyph.fg(stage_color).bold())
+        let checkbox = Text::new(app, row.checkbox().fg(check_color).bold())
             .bg(row_bg)
             .shrink(0.0)
-            .wrap(WrapMode::None)
             .selectable(false)
             .mouse_pointer(MousePointer::POINTER);
 
-        let path = item.path.clone();
-        let next_staged = !item.staged;
+        let path = row.path.clone();
+        let next_stage = !(row.staged && !row.partially_staged);
         let on_focus_stage = Rc::clone(&self.callbacks.on_focus);
         let on_toggle_stage = Rc::clone(&self.callbacks.on_toggle_stage);
-        stage_btn.on_click(move |cx, _event| {
+        checkbox.on_click(move |cx, _event| {
             cx.stop_propagation();
             on_focus_stage();
-            on_toggle_stage(path.clone(), next_staged);
+            on_toggle_stage(path.clone(), next_stage);
         });
-        stage_btn.on_mouse(move |cx, event| {
+        checkbox.on_mouse(move |cx, event| {
             if matches!(event.kind, MouseEventKind::Down(MouseButton::Left)) {
                 cx.stop_propagation();
             }
         });
-        right.add(&stage_btn);
+        right.add(&checkbox);
 
         let row_view = View::new(app)
             .row()
@@ -1030,19 +1695,34 @@ fn set_tab_label(label: &Text, text: String, is_active: bool) {
     }
 }
 
+fn status_glyph(status: char) -> (&'static str, Color) {
+    match status {
+        'M' | 'R' => ("⊟", theme::GIT_MOD),
+        'A' => ("⊞", theme::GIT_ADD),
+        'D' => ("⊠", theme::GIT_DEL),
+        '?' => ("⊞", theme::GIT_ADD),
+        _ => ("·", theme::MUTED),
+    }
+}
+
 fn update_commit_button_visual(
     button: &View,
     label: &Text,
     total_changes: usize,
-    staged_count: usize,
     has_msg: bool,
+    mode: CommitMode,
+    compact: bool,
 ) {
     let text = if total_changes == 0 {
-        "✓ Nothing to commit".to_string()
-    } else if staged_count > 0 {
-        format!("✓ Commit ({staged_count} staged)")
+        if compact {
+            "Nothing".to_string()
+        } else {
+            "Nothing to commit".to_string()
+        }
+    } else if compact {
+        "Commit".to_string()
     } else {
-        format!("✓ Stage all & Commit ({total_changes})")
+        mode.label().to_string()
     };
 
     let enabled = total_changes > 0 && has_msg;

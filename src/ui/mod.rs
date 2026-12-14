@@ -44,6 +44,9 @@ impl UiController {
             state.viewer.as_ref(),
             state.focus == FocusPane::Viewer,
         );
+        let rows = state.change_rows();
+        let (tracked_count, untracked_count) = state.change_group_counts();
+        let totals = state.change_totals();
         self.git_changes.render(
             &self.app,
             GitChangesRender {
@@ -53,6 +56,17 @@ impl UiController {
                 commit_focused: state.commit_focused,
                 right_tab: state.right_tab,
                 history: &state.history,
+                rows: &rows,
+                tracked_count,
+                untracked_count,
+                totals,
+                change_scope: state.change_scope,
+                change_filter: state.change_filter,
+                commit_mode: state.commit_mode,
+                open_menu: state.open_menu,
+                commit_expanded: state.commit_expanded,
+                tracked_collapsed: state.tracked_collapsed,
+                untracked_collapsed: state.untracked_collapsed,
             },
         );
 
@@ -317,6 +331,18 @@ impl UiController {
         }
 
         if key.matches("esc") {
+            let had_menu = {
+                let mut state = self.state.borrow_mut();
+                let open = state.open_menu.is_some();
+                state.open_menu = None;
+                open
+            };
+            if had_menu {
+                self.render_all();
+                cx.stop_propagation();
+                cx.prevent_default();
+                return;
+            }
             let had_peek = {
                 let mut state = self.state.borrow_mut();
                 let open = state
@@ -662,6 +688,17 @@ pub fn mount(app: &App, state: AppState) {
         let w_open_commit = weak.clone();
         let w_back_commits = weak.clone();
         let w_open_commit_file = weak.clone();
+        let w_scope = weak.clone();
+        let w_filter = weak.clone();
+        let w_menu = weak.clone();
+        let w_view_diff = weak.clone();
+        let w_group_stage = weak.clone();
+        let w_group_collapse = weak.clone();
+        let w_push = weak.clone();
+        let w_commit_mode = weak.clone();
+        let w_expand = weak.clone();
+        let w_undo = weak.clone();
+        let w_copy_hash = weak.clone();
         let git_changes = GitChangesPane::new(
             app,
             GitChangesCallbacks {
@@ -754,6 +791,87 @@ pub fn mount(app: &App, state: AppState) {
                         let opened = ctrl.state.borrow_mut().open_history_file(idx);
                         if opened {
                             ctrl.viewer.reset_scroll();
+                        }
+                        ctrl.render_all();
+                    }
+                }),
+                on_scope_change: Rc::new(move |scope| {
+                    if let Some(ctrl) = w_scope.upgrade() {
+                        ctrl.state.borrow_mut().set_change_scope(scope);
+                        ctrl.render_all();
+                    }
+                }),
+                on_filter_change: Rc::new(move |filter| {
+                    if let Some(ctrl) = w_filter.upgrade() {
+                        ctrl.state.borrow_mut().set_change_filter(filter);
+                        ctrl.render_all();
+                    }
+                }),
+                on_toggle_menu: Rc::new(move |menu| {
+                    if let Some(ctrl) = w_menu.upgrade() {
+                        ctrl.state.borrow_mut().toggle_menu(menu);
+                        ctrl.render_all();
+                    }
+                }),
+                on_view_diff: Rc::new(move || {
+                    if let Some(ctrl) = w_view_diff.upgrade() {
+                        ctrl.state.borrow_mut().open_all_diff();
+                        ctrl.viewer.reset_scroll();
+                        ctrl.render_all();
+                    }
+                }),
+                on_set_group_staged: Rc::new(move |tracked, stage| {
+                    if let Some(ctrl) = w_group_stage.upgrade() {
+                        ctrl.state.borrow_mut().set_group_staged(tracked, stage);
+                        ctrl.render_all();
+                    }
+                }),
+                on_toggle_group_collapsed: Rc::new(move |tracked| {
+                    if let Some(ctrl) = w_group_collapse.upgrade() {
+                        ctrl.state.borrow_mut().toggle_group_collapsed(tracked);
+                        ctrl.render_all();
+                    }
+                }),
+                on_push: Rc::new(move |set_upstream| {
+                    if let Some(ctrl) = w_push.upgrade() {
+                        ctrl.state.borrow_mut().push(set_upstream);
+                        ctrl.render_all();
+                    }
+                }),
+                on_commit_mode_change: Rc::new(move |mode| {
+                    if let Some(ctrl) = w_commit_mode.upgrade() {
+                        ctrl.state.borrow_mut().set_commit_mode(mode);
+                        ctrl.render_all();
+                    }
+                }),
+                on_toggle_commit_expanded: Rc::new(move || {
+                    if let Some(ctrl) = w_expand.upgrade() {
+                        ctrl.state.borrow_mut().toggle_commit_expanded();
+                        ctrl.render_all();
+                    }
+                }),
+                on_undo_commit: Rc::new(move || {
+                    if let Some(ctrl) = w_undo.upgrade() {
+                        ctrl.state.borrow_mut().undo_last_commit();
+                        ctrl.render_all();
+                    }
+                }),
+                on_copy_last_hash: Rc::new(move || {
+                    if let Some(ctrl) = w_copy_hash.upgrade() {
+                        let hash = ctrl
+                            .state
+                            .borrow()
+                            .git
+                            .as_ref()
+                            .and_then(|git| git.last_commit.as_ref())
+                            .map(|commit| commit.hash.clone());
+                        if let Some(hash) = hash {
+                            let copied = ctrl.app.copy_to_clipboard(&hash);
+                            ctrl.state.borrow_mut().toast = Some(if copied {
+                                format!("copied {hash}")
+                            } else {
+                                "clipboard unavailable".to_string()
+                            });
                         }
                         ctrl.render_all();
                     }
@@ -869,6 +987,8 @@ mod tests {
                 deletions: 1,
             }],
             status_by_path,
+            upstream: None,
+            ahead: 0,
         }
     }
 
@@ -1010,7 +1130,7 @@ mod tests {
             initial.contains("4e8a1b2"),
             "expected last commit hash:\n{initial}"
         );
-        assert!(initial.contains("STAGED") || initial.contains("UNSTAGED"));
+        assert!(initial.contains("Tracked"));
 
         // Focus commit input via 'c'.
         app.press("c");
@@ -1026,8 +1146,8 @@ mod tests {
             "expected typed text in commit box:\n{with_text}"
         );
         assert!(
-            with_text.contains("Stage all & Commit"),
-            "expected dynamic commit button:\n{with_text}"
+            with_text.contains("Commit Tracked"),
+            "expected the commit button label:\n{with_text}"
         );
 
         // Esc exits commit focus back to normal navigation.
@@ -1073,7 +1193,7 @@ mod tests {
 
         let initial = app.text();
         assert!(initial.contains("main.rs"));
-        assert!(initial.contains("UNSTAGED"));
+        assert!(initial.contains("Tracked"));
 
         // Default diff mode is Unified; cycle with 'd': Unified -> File -> Split -> Unified.
         assert!(
@@ -1107,12 +1227,12 @@ mod tests {
         app.press("space");
         let staged_screen = app.text();
         assert!(
-            staged_screen.contains("STAGED"),
-            "expected STAGED group:\n{staged_screen}"
+            staged_screen.contains("Tracked"),
+            "expected Tracked group:\n{staged_screen}"
         );
         assert!(
-            staged_screen.contains("Commit (1 staged)"),
-            "expected 1 staged button:\n{staged_screen}"
+            staged_screen.contains("Commit Tracked"),
+            "expected commit button label:\n{staged_screen}"
         );
 
         app.press("c");

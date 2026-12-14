@@ -2,7 +2,7 @@
 
 use crate::diff_model::{DiffData, FileLoadResult, build_diff, is_binary, load_file_preview};
 use crate::fs_tree::FileTree;
-use crate::git::{CommitDetail, CommitSummary, GitRepo};
+use crate::git::{ChangeGroup, CommitDetail, CommitSummary, GitRepo};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
@@ -69,6 +69,113 @@ pub struct HistoryState {
     pub loaded: bool,
 }
 
+/// Which working-tree slice the Changes tab lists.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum ChangeScope {
+    #[default]
+    Uncommitted,
+    Staged,
+    Unstaged,
+}
+
+impl ChangeScope {
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Uncommitted => "Uncommitted",
+            Self::Staged => "Staged",
+            Self::Unstaged => "Unstaged",
+        }
+    }
+
+    pub const fn next(self) -> Self {
+        match self {
+            Self::Uncommitted => Self::Staged,
+            Self::Staged => Self::Unstaged,
+            Self::Unstaged => Self::Uncommitted,
+        }
+    }
+}
+
+/// Status filter for the Changes tab.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum ChangeFilter {
+    #[default]
+    All,
+    Modified,
+    Added,
+    Deleted,
+    Untracked,
+}
+
+impl ChangeFilter {
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::All => "All files",
+            Self::Modified => "Modified",
+            Self::Added => "Added",
+            Self::Deleted => "Deleted",
+            Self::Untracked => "Untracked",
+        }
+    }
+}
+
+/// What the primary commit button stages when nothing is staged yet.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum CommitMode {
+    /// Stage modified/deleted tracked files only (`git add -u`).
+    #[default]
+    Tracked,
+    /// Stage everything, including untracked files (`git add -A`).
+    All,
+}
+
+impl CommitMode {
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Tracked => "Commit Tracked",
+            Self::All => "Commit All",
+        }
+    }
+}
+
+/// Inline dropdown currently expanded in Pane [3].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RightMenu {
+    Scope,
+    Filter,
+    Stage,
+    Push,
+    Commit,
+}
+
+/// One merged working-tree row (a path may have both staged and unstaged entries).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ChangeRow {
+    pub path: String,
+    pub status: char,
+    /// At least one entry for this path is staged.
+    pub staged: bool,
+    /// Some but not all changes for this path are staged (e.g. `MM`).
+    pub partially_staged: bool,
+    pub additions: usize,
+    pub deletions: usize,
+    /// False for untracked files.
+    pub tracked: bool,
+}
+
+impl ChangeRow {
+    /// Checkbox glyph for the row's staging state.
+    pub const fn checkbox(&self) -> &'static str {
+        if self.partially_staged {
+            "◩"
+        } else if self.staged {
+            "☑"
+        } else {
+            "☐"
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ViewerDocument {
     pub rel_path: String,
@@ -96,6 +203,14 @@ pub struct AppState {
     pub viewer_pinned: bool,
     /// Mode to return to when leaving the Markdown preview.
     pub preview_return_mode: Option<ViewMode>,
+    // --- Changes tab controls ---
+    pub change_scope: ChangeScope,
+    pub change_filter: ChangeFilter,
+    pub commit_mode: CommitMode,
+    pub open_menu: Option<RightMenu>,
+    pub commit_expanded: bool,
+    pub tracked_collapsed: bool,
+    pub untracked_collapsed: bool,
 }
 
 impl AppState {
@@ -112,8 +227,7 @@ impl AppState {
 
     fn load_internal(root: PathBuf, initial_file: Option<PathBuf>) -> Self {
         let root = std::fs::canonicalize(&root).unwrap_or(root);
-        let initial_file =
-            initial_file.map(|f| std::fs::canonicalize(&f).unwrap_or(f));
+        let initial_file = initial_file.map(|f| std::fs::canonicalize(&f).unwrap_or(f));
         let tree = FileTree::open(&root);
         let git = GitRepo::detect(&root);
         let initial_focus = if initial_file.is_some() {
@@ -135,6 +249,13 @@ impl AppState {
             history: HistoryState::default(),
             viewer_pinned: false,
             preview_return_mode: None,
+            change_scope: ChangeScope::Uncommitted,
+            change_filter: ChangeFilter::All,
+            commit_mode: CommitMode::Tracked,
+            open_menu: None,
+            commit_expanded: false,
+            tracked_collapsed: false,
+            untracked_collapsed: false,
         };
         if let Some(abs_file) = initial_file {
             state.open_initial_file(abs_file);
@@ -214,6 +335,306 @@ impl AppState {
             .collect()
     }
 
+    /// Merged, scope- and filter-aware rows for the Changes tab (tracked before untracked).
+    pub fn change_rows(&self) -> Vec<ChangeRow> {
+        let Some(git) = &self.git else {
+            return Vec::new();
+        };
+
+        let scope = self.change_scope;
+        let filter = self.change_filter;
+        let mut by_path: HashMap<String, ChangeRow> = HashMap::new();
+
+        for entry in &git.changes {
+            let in_scope = match scope {
+                ChangeScope::Uncommitted => true,
+                ChangeScope::Staged => entry.staged,
+                ChangeScope::Unstaged => !entry.staged,
+            };
+            if !in_scope {
+                continue;
+            }
+
+            let tracked = entry.group != ChangeGroup::Untracked;
+            let row = by_path
+                .entry(entry.path.clone())
+                .or_insert_with(|| ChangeRow {
+                    path: entry.path.clone(),
+                    status: entry.status,
+                    staged: false,
+                    partially_staged: false,
+                    additions: 0,
+                    deletions: 0,
+                    tracked,
+                });
+
+            row.status = git.status_for(&entry.path).unwrap_or(entry.status);
+            if entry.staged {
+                row.staged = true;
+            } else {
+                row.partially_staged = true;
+            }
+
+            match entry.group {
+                ChangeGroup::Untracked => {
+                    row.additions = row.additions.max(entry.additions);
+                }
+                ChangeGroup::Unstaged => {
+                    // The working-tree diff wins over the staged snapshot.
+                    row.additions = entry.additions;
+                    row.deletions = entry.deletions;
+                }
+                ChangeGroup::Staged => {
+                    if row.additions == 0 && row.deletions == 0 {
+                        row.additions = entry.additions;
+                        row.deletions = entry.deletions;
+                    }
+                }
+            }
+        }
+
+        let mut rows: Vec<ChangeRow> = by_path
+            .into_values()
+            .filter(|row| match filter {
+                ChangeFilter::All => true,
+                ChangeFilter::Modified => matches!(row.status, 'M' | 'R'),
+                ChangeFilter::Added => row.status == 'A',
+                ChangeFilter::Deleted => row.status == 'D',
+                ChangeFilter::Untracked => row.status == '?',
+            })
+            .collect();
+
+        for row in &mut rows {
+            row.partially_staged = row.staged && row.partially_staged;
+        }
+        rows.sort_by(|a, b| b.tracked.cmp(&a.tracked).then_with(|| a.path.cmp(&b.path)));
+        rows
+    }
+
+    /// Rows currently visible after collapsing the Tracked/Untracked groups.
+    pub fn visible_change_rows(&self) -> Vec<ChangeRow> {
+        self.change_rows()
+            .into_iter()
+            .filter(|row| {
+                if row.tracked {
+                    !self.tracked_collapsed
+                } else {
+                    !self.untracked_collapsed
+                }
+            })
+            .collect()
+    }
+
+    /// `(tracked, untracked)` counts for the group headers.
+    pub fn change_group_counts(&self) -> (usize, usize) {
+        let rows = self.change_rows();
+        let tracked = rows.iter().filter(|row| row.tracked).count();
+        (tracked, rows.len() - tracked)
+    }
+
+    /// Total `+additions`/`-deletions` for the View Diff action.
+    pub fn change_totals(&self) -> (usize, usize) {
+        self.change_rows()
+            .iter()
+            .fold((0usize, 0usize), |(add, del), row| {
+                (add + row.additions, del + row.deletions)
+            })
+    }
+
+    pub fn set_change_scope(&mut self, scope: ChangeScope) {
+        self.change_scope = scope;
+        self.open_menu = None;
+        self.git_cursor = 0;
+    }
+
+    pub fn set_change_filter(&mut self, filter: ChangeFilter) {
+        self.change_filter = filter;
+        self.open_menu = None;
+        self.git_cursor = 0;
+    }
+
+    pub fn set_commit_mode(&mut self, mode: CommitMode) {
+        self.commit_mode = mode;
+        self.open_menu = None;
+    }
+
+    pub fn toggle_menu(&mut self, menu: RightMenu) {
+        self.open_menu = match self.open_menu {
+            Some(current) if current == menu => None,
+            _ => Some(menu),
+        };
+    }
+
+    pub fn close_menu(&mut self) {
+        self.open_menu = None;
+    }
+
+    pub fn toggle_commit_expanded(&mut self) {
+        self.commit_expanded = !self.commit_expanded;
+    }
+
+    pub fn toggle_group_collapsed(&mut self, tracked: bool) {
+        if tracked {
+            self.tracked_collapsed = !self.tracked_collapsed;
+        } else {
+            self.untracked_collapsed = !self.untracked_collapsed;
+        }
+        self.fix_cursor();
+    }
+
+    /// Stage or unstage every row in the Tracked/Untracked group.
+    pub fn set_group_staged(&mut self, tracked: bool, stage: bool) {
+        let paths: Vec<String> = self
+            .change_rows()
+            .into_iter()
+            .filter(|row| row.tracked == tracked)
+            .filter(|row| {
+                if stage {
+                    !row.staged || row.partially_staged
+                } else {
+                    row.staged
+                }
+            })
+            .map(|row| row.path)
+            .collect();
+        if paths.is_empty() {
+            return;
+        }
+
+        let result = {
+            let Some(git) = &self.git else {
+                return;
+            };
+            let mut error = None;
+            for path in &paths {
+                let step = if stage {
+                    git.stage(path)
+                } else {
+                    git.unstage(path)
+                };
+                if let Err(err) = step {
+                    error = Some(err);
+                    break;
+                }
+            }
+            error
+        };
+
+        match result {
+            None => {
+                self.refresh_git_and_viewer();
+                self.toast = Some(if stage {
+                    format!(
+                        "staged {} {} files",
+                        paths.len(),
+                        if tracked { "tracked" } else { "untracked" }
+                    )
+                } else {
+                    format!("unstaged {} files", paths.len())
+                });
+            }
+            Some(err) => self.toast = Some(format!("git error: {err}")),
+        }
+    }
+
+    /// Stage or unstage a whole group by toggling based on its current state.
+    pub fn toggle_group_staged(&mut self, tracked: bool) {
+        let rows: Vec<ChangeRow> = self
+            .change_rows()
+            .into_iter()
+            .filter(|row| row.tracked == tracked)
+            .collect();
+        if rows.is_empty() {
+            return;
+        }
+        let all_staged = rows.iter().all(|row| row.staged && !row.partially_staged);
+        self.set_group_staged(tracked, !all_staged);
+    }
+
+    /// Show every file in the current scope as one unified diff in Pane [2].
+    pub fn open_all_diff(&mut self) {
+        let Some(git) = &self.git else {
+            return;
+        };
+        let scope = match self.change_scope {
+            ChangeScope::Uncommitted => crate::git::DiffScope::Uncommitted,
+            ChangeScope::Staged => crate::git::DiffScope::Staged,
+            ChangeScope::Unstaged => crate::git::DiffScope::Unstaged,
+        };
+        let label = match self.change_scope {
+            ChangeScope::Uncommitted => "Uncommitted Changes",
+            ChangeScope::Staged => "Staged Changes",
+            ChangeScope::Unstaged => "Unstaged Changes",
+        };
+        let diff = git.combined_diff(scope);
+        let content = if diff.trim().is_empty() {
+            format!("No {label}.")
+        } else {
+            diff
+        };
+        self.viewer = Some(ViewerDocument {
+            rel_path: label.to_string(),
+            abs_path: git.workdir.clone(),
+            content: FileLoadResult::Text(content),
+            diff: None,
+            mode: ViewMode::File,
+            cursor_line: 1,
+            peek_hunk_id: None,
+        });
+        self.viewer_pinned = true;
+        self.preview_return_mode = None;
+    }
+
+    /// Push the current branch (publishing to `origin` when no upstream exists).
+    pub fn push(&mut self, set_upstream: bool) {
+        let result = {
+            let Some(git) = &self.git else {
+                return;
+            };
+            git.push(set_upstream || git.upstream.is_none())
+        };
+        self.open_menu = None;
+        match result {
+            Ok(()) => {
+                self.refresh_git_and_viewer();
+                self.toast = Some("pushed".to_string());
+            }
+            Err(err) => self.toast = Some(format!("push failed: {err}")),
+        }
+    }
+
+    /// Soft-reset the latest commit back into the index.
+    pub fn undo_last_commit(&mut self) {
+        let result = {
+            let Some(git) = &self.git else {
+                return;
+            };
+            git.undo_last_commit()
+        };
+        match result {
+            Ok(()) => {
+                self.refresh_all();
+                self.toast = Some("undid last commit".to_string());
+            }
+            Err(err) => self.toast = Some(format!("undo failed: {err}")),
+        }
+    }
+
+    fn selected_change_path(&self) -> Option<String> {
+        self.visible_change_rows()
+            .get(self.git_cursor)
+            .map(|row| row.path.clone())
+    }
+
+    fn fix_cursor(&mut self) {
+        let len = self.visible_change_rows().len();
+        if len == 0 {
+            self.git_cursor = 0;
+        } else if self.git_cursor >= len {
+            self.git_cursor = len - 1;
+        }
+    }
+
     /// Open or toggle the currently selected row in Pane [1] (Files).
     pub fn open_selected_tree_item(&mut self, force_diff: bool) {
         let statuses = self.git_statuses_for_tree();
@@ -239,11 +660,11 @@ impl AppState {
         let Some(git) = &self.git else {
             return;
         };
-        let Some(entry) = git.changes.get(idx) else {
+        let Some(row) = self.visible_change_rows().get(idx).cloned() else {
             return;
         };
         self.git_cursor = idx;
-        let repo_rel = entry.path.clone();
+        let repo_rel = row.path.clone();
         let abs_path = git.workdir.join(&repo_rel);
         let statuses = self.git_statuses_for_tree();
         if let Some(tree_rel) = abs_to_rel(&self.root, &abs_path) {
@@ -252,16 +673,14 @@ impl AppState {
         self.open_document(repo_rel.clone(), abs_path, Some(repo_rel), true, None);
     }
 
-    /// Move `git_cursor` by `delta` (clamped safely to `git.changes`).
+    /// Move `git_cursor` by `delta` (clamped to the visible Changes rows).
     pub fn move_git_cursor(&mut self, delta: isize) {
-        let Some(git) = &self.git else {
-            return;
-        };
-        if git.changes.is_empty() {
+        let len = self.visible_change_rows().len();
+        if len == 0 {
             self.git_cursor = 0;
             return;
         }
-        let max = git.changes.len() - 1;
+        let max = len - 1;
         let next = if delta >= 0 {
             self.git_cursor.saturating_add(delta as usize).min(max)
         } else {
@@ -273,6 +692,7 @@ impl AppState {
     /// Switch pane [3] to `tab`. Selecting History lazily loads commits.
     pub fn set_right_tab(&mut self, tab: RightTab) {
         self.right_tab = tab;
+        self.open_menu = None;
         if tab == RightTab::History {
             // Re-fetch on every activation so commits made while another tab was
             // active (or in another terminal) show up immediately.
@@ -566,15 +986,11 @@ impl AppState {
 
     /// Stage or unstage the currently selected entry in Pane [3].
     pub fn toggle_stage_selected(&mut self) {
-        let Some(entry) = self
-            .git
-            .as_ref()
-            .and_then(|g| g.changes.get(self.git_cursor))
-            .cloned()
-        else {
+        let Some(row) = self.visible_change_rows().get(self.git_cursor).cloned() else {
             return;
         };
-        self.set_staged_path(&entry.path, !entry.staged);
+        let stage = row.partially_staged || !row.staged;
+        self.set_staged_path(&row.path, stage);
     }
 
     /// Toggle staged state for `path` (stages if unstaged/untracked entries exist, else unstages).
@@ -617,6 +1033,7 @@ impl AppState {
 
     /// Stage all working tree changes (`git add -A`).
     pub fn stage_all(&mut self) {
+        self.open_menu = None;
         let result = {
             let Some(git) = &self.git else {
                 return;
@@ -636,6 +1053,7 @@ impl AppState {
 
     /// Unstage all staged changes.
     pub fn unstage_all(&mut self) {
+        self.open_menu = None;
         let result = {
             let Some(git) = &self.git else {
                 return;
@@ -659,7 +1077,23 @@ impl AppState {
             let Some(git) = &self.git else {
                 return Err("Not a git repository".to_string());
             };
-            git.commit(message, true)
+            let mode = self.commit_mode;
+            if git.staged_count() == 0 {
+                match mode {
+                    CommitMode::Tracked => {
+                        if !git
+                            .changes
+                            .iter()
+                            .any(|change| change.group != ChangeGroup::Untracked)
+                        {
+                            return Err("No tracked changes to commit".to_string());
+                        }
+                        git.stage_tracked()?;
+                    }
+                    CommitMode::All => git.stage_all()?,
+                }
+            }
+            git.commit(message, false)
         };
         match commit_res {
             Ok(info) => {
@@ -677,10 +1111,17 @@ impl AppState {
 
     /// Refresh file tree, Git status, and reload the currently open viewer document.
     pub fn refresh_all(&mut self) {
+        let combined_diff_open = self
+            .viewer
+            .as_ref()
+            .is_some_and(|doc| doc.abs_path.is_dir());
         self.tree.refresh();
         self.refresh_git_and_viewer();
         // Keep the History tab count current even when it is not the active tab.
         self.reload_history();
+        if combined_diff_open {
+            self.open_all_diff();
+        }
         self.toast = Some("refreshed".to_string());
     }
 
@@ -750,18 +1191,19 @@ impl AppState {
         if self.git.is_none() {
             self.git = GitRepo::detect(&self.root);
         }
+        let prev_path = self.selected_change_path();
         if let Some(git) = &mut self.git {
-            let prev_path = git.changes.get(self.git_cursor).map(|c| c.path.clone());
             git.refresh();
-            if git.changes.is_empty() {
-                self.git_cursor = 0;
-            } else if let Some(prev) = prev_path
-                && let Some(idx) = git.changes.iter().position(|c| c.path == prev)
-            {
-                self.git_cursor = idx;
-            } else {
-                self.git_cursor = self.git_cursor.min(git.changes.len() - 1);
-            }
+        }
+        let rows = self.visible_change_rows();
+        if rows.is_empty() {
+            self.git_cursor = 0;
+        } else if let Some(prev) = prev_path
+            && let Some(idx) = rows.iter().position(|row| row.path == prev)
+        {
+            self.git_cursor = idx;
+        } else {
+            self.git_cursor = self.git_cursor.min(rows.len() - 1);
         }
         // A repo detected after launch still gets a History count without opening the tab.
         if self.git.is_some() && !self.history.loaded {
@@ -1134,6 +1576,165 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
     }
 
+    #[test]
+    fn change_rows_merge_scope_filter_and_group_staging() {
+        let dir = temp_dir("change_rows");
+        run_git(&dir, &["init", "-b", "main"]);
+        run_git(&dir, &["config", "user.name", "Test User"]);
+        run_git(&dir, &["config", "user.email", "test@example.com"]);
+        for file in ["a.txt", "b.txt", "d.txt"] {
+            fs::write(dir.join(file), format!("{file}\n")).unwrap();
+        }
+        run_git(&dir, &["add", "-A"]);
+        run_git(&dir, &["commit", "-m", "seed"]);
+
+        fs::write(dir.join("a.txt"), "a.txt\nchanged\n").unwrap();
+        fs::remove_file(dir.join("d.txt")).unwrap();
+        fs::write(dir.join("u.txt"), "new\n").unwrap();
+
+        let mut state = AppState::load(dir.clone());
+        let rows = state.change_rows();
+        let summary: Vec<(&str, bool, bool)> = rows
+            .iter()
+            .map(|row| (row.path.as_str(), row.tracked, row.staged))
+            .collect();
+        assert_eq!(
+            summary,
+            vec![
+                ("a.txt", true, false),
+                ("d.txt", true, false),
+                ("u.txt", false, false)
+            ]
+        );
+        assert_eq!(state.change_group_counts(), (2, 1));
+
+        state.set_change_filter(ChangeFilter::Deleted);
+        let deleted: Vec<String> = state
+            .change_rows()
+            .into_iter()
+            .map(|row| row.path)
+            .collect();
+        assert_eq!(deleted, vec!["d.txt".to_string()]);
+
+        state.set_change_filter(ChangeFilter::All);
+        state.set_change_scope(ChangeScope::Staged);
+        assert!(state.change_rows().is_empty());
+        state.set_change_scope(ChangeScope::Unstaged);
+        assert_eq!(state.change_rows().len(), 3);
+        state.set_change_scope(ChangeScope::Uncommitted);
+
+        state.set_group_staged(true, true);
+        assert!(
+            state
+                .change_rows()
+                .iter()
+                .filter(|row| row.tracked)
+                .all(|row| row.staged && !row.partially_staged)
+        );
+        assert!(
+            state
+                .change_rows()
+                .iter()
+                .filter(|row| !row.tracked)
+                .all(|row| !row.staged)
+        );
+
+        state.set_group_staged(true, false);
+        assert!(
+            state
+                .change_rows()
+                .iter()
+                .filter(|row| row.tracked)
+                .all(|row| !row.staged)
+        );
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn commit_modes_tracked_all_and_undo() {
+        let dir = temp_dir("commit_modes");
+        run_git(&dir, &["init", "-b", "main"]);
+        run_git(&dir, &["config", "user.name", "Test User"]);
+        run_git(&dir, &["config", "user.email", "test@example.com"]);
+        fs::write(dir.join("tracked.txt"), "one\n").unwrap();
+        run_git(&dir, &["add", "-A"]);
+        run_git(&dir, &["commit", "-m", "seed"]);
+
+        fs::write(dir.join("tracked.txt"), "one\ntwo\n").unwrap();
+        fs::write(dir.join("new.txt"), "untracked\n").unwrap();
+
+        let mut state = AppState::load(dir.clone());
+        assert_eq!(state.commit_mode, CommitMode::Tracked);
+        state.commit("tracked only").expect("commit tracked");
+        assert_eq!(
+            state
+                .git
+                .as_ref()
+                .unwrap()
+                .last_commit
+                .as_ref()
+                .map(|commit| commit.subject.as_str()),
+            Some("tracked only")
+        );
+        assert!(
+            state
+                .git
+                .as_ref()
+                .unwrap()
+                .changes
+                .iter()
+                .any(|change| change.path == "new.txt")
+        );
+
+        state.set_commit_mode(CommitMode::All);
+        assert_eq!(state.commit_mode, CommitMode::All);
+        state.commit("all files").expect("commit all");
+        assert!(state.git.as_ref().unwrap().changes.is_empty());
+
+        state.undo_last_commit();
+        assert_eq!(
+            state
+                .git
+                .as_ref()
+                .unwrap()
+                .last_commit
+                .as_ref()
+                .map(|commit| commit.subject.as_str()),
+            Some("tracked only")
+        );
+        assert!(!state.git.as_ref().unwrap().changes.is_empty());
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn open_all_diff_shows_everything_in_the_current_scope() {
+        let dir = temp_dir("view_diff");
+        run_git(&dir, &["init", "-b", "main"]);
+        run_git(&dir, &["config", "user.name", "Test User"]);
+        run_git(&dir, &["config", "user.email", "test@example.com"]);
+        fs::write(dir.join("a.txt"), "one\n").unwrap();
+        run_git(&dir, &["add", "-A"]);
+        run_git(&dir, &["commit", "-m", "seed"]);
+        fs::write(dir.join("a.txt"), "one\ntwo\n").unwrap();
+        fs::write(dir.join("u.txt"), "untracked\n").unwrap();
+
+        let mut state = AppState::load(dir.clone());
+        state.open_all_diff();
+        let doc = state.viewer.as_ref().expect("all-diff document");
+        assert_eq!(doc.rel_path, "Uncommitted Changes");
+        let FileLoadResult::Text(text) = &doc.content else {
+            panic!("expected text diff");
+        };
+        assert!(text.contains("diff --git a/a.txt b/a.txt"), "{text}");
+        assert!(text.contains("+two"), "{text}");
+        assert!(text.contains("u.txt"), "{text}");
+        assert!(state.viewer_pinned);
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
     fn run_git(dir: &Path, args: &[&str]) {
         let out = std::process::Command::new("git")
             .args(args)
@@ -1219,55 +1820,47 @@ mod tests {
         fs::write(dir.join("b.txt"), "two\nmod\n").unwrap();
 
         let mut state = AppState::load(dir.clone());
-        let git = state.git.as_ref().unwrap();
-        let staged_idx = git
-            .changes
+        let rows = state.change_rows();
+        assert_eq!(rows.len(), 2, "MM entries merge into one row per path");
+        let a_idx = rows
             .iter()
-            .position(|c| c.path == "a.txt" && c.staged)
-            .expect("staged a.txt");
-        let unstaged_a_idx = git
-            .changes
+            .position(|row| row.path == "a.txt")
+            .expect("a.txt row");
+        let b_idx = rows
             .iter()
-            .position(|c| c.path == "a.txt" && !c.staged)
-            .expect("unstaged a.txt");
-        assert_ne!(staged_idx, unstaged_a_idx);
+            .position(|row| row.path == "b.txt")
+            .expect("b.txt row");
+        assert!(rows[a_idx].staged && rows[a_idx].partially_staged);
+        assert_eq!(rows[b_idx].path, "b.txt");
 
-        // Selecting the UNSTAGED entry for an MM file must keep git_cursor on that entry.
-        state.open_git_change(unstaged_a_idx);
-        assert_eq!(state.git_cursor, unstaged_a_idx);
+        // Selecting the merged MM row keeps the cursor on it.
+        state.open_git_change(a_idx);
+        assert_eq!(state.git_cursor, a_idx);
 
-        // Pressing Space stages the unstaged entry instead of unstaging idx 0.
+        // Space stages the remaining unstaged part of the MM file.
         state.toggle_stage_selected();
         let git_after = state.git.as_ref().unwrap();
         assert!(
             git_after
                 .changes
                 .iter()
-                .any(|c| c.path == "a.txt" && c.staged)
+                .filter(|c| c.path == "a.txt")
+                .all(|c| c.staged)
         );
-        assert!(
-            !git_after
-                .changes
-                .iter()
-                .any(|c| c.path == "a.txt" && !c.staged)
-        );
+        let rows_after = state.change_rows();
+        assert!(!rows_after[a_idx].partially_staged);
 
-        // Now keep a.txt open in viewer, move git_cursor to b.txt, and stage b.txt:
-        // git_cursor must stay on b.txt rather than snapping back to a.txt.
-        state.open_git_change(0); // opens a.txt
-        let b_idx = state
-            .git
-            .as_ref()
-            .unwrap()
-            .changes
+        // Move the cursor to b.txt and stage it: the cursor must stay on b.txt.
+        let b_idx_after = rows_after
             .iter()
-            .position(|c| c.path == "b.txt")
-            .expect("b.txt");
-        state.git_cursor = b_idx;
+            .position(|row| row.path == "b.txt")
+            .expect("b.txt row");
+        state.open_git_change(b_idx_after);
         state.toggle_stage_selected();
-        let cur = &state.git.as_ref().unwrap().changes[state.git_cursor];
+        let rows_final = state.change_rows();
+        let cur = &rows_final[state.git_cursor];
         assert_eq!(cur.path, "b.txt");
-        assert!(cur.staged);
+        assert!(cur.staged && !cur.partially_staged);
 
         let _ = fs::remove_dir_all(&dir);
     }
@@ -1508,10 +2101,7 @@ mod tests {
         assert_eq!(state.focus, FocusPane::Viewer);
         let statuses = state.git_statuses_for_tree();
         assert_eq!(
-            state
-                .tree
-                .selected_row(&statuses)
-                .map(|r| r.rel_path),
+            state.tree.selected_row(&statuses).map(|r| r.rel_path),
             Some("target.json".to_string())
         );
         let viewer = state.viewer.as_ref().expect("target.json opened");

@@ -34,6 +34,17 @@ impl ChangeGroup {
     }
 }
 
+/// Which diff the `View Diff` toolbar action shows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DiffScope {
+    /// Everything not yet committed (staged + unstaged + untracked).
+    Uncommitted,
+    /// Index against HEAD.
+    Staged,
+    /// Working tree against the index, plus untracked files.
+    Unstaged,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ChangedFile {
     /// Repo-relative path using `/` separators (e.g. `src/main.rs`).
@@ -92,6 +103,10 @@ pub struct GitRepo {
     pub changes: Vec<ChangedFile>,
     /// Quick lookup of repo-relative path -> highest-priority status char (`M`/`A`/`D`/`R`/`?`).
     pub status_by_path: HashMap<String, char>,
+    /// Upstream tracking branch (e.g. `origin/main`), when configured.
+    pub upstream: Option<String>,
+    /// Commits ahead of the upstream branch (0 when there is no upstream).
+    pub ahead: usize,
 }
 
 impl GitRepo {
@@ -126,6 +141,8 @@ impl GitRepo {
             last_commit: None,
             changes: Vec::new(),
             status_by_path: HashMap::new(),
+            upstream: None,
+            ahead: 0,
         };
         repo.refresh();
         Some(repo)
@@ -135,6 +152,8 @@ impl GitRepo {
     pub fn refresh(&mut self) {
         self.branch = self.fetch_branch();
         self.last_commit = self.fetch_last_commit();
+        self.upstream = self.fetch_upstream();
+        self.ahead = self.fetch_ahead();
 
         let staged_stats = self.fetch_numstat(true);
         let unstaged_stats = self.fetch_numstat(false);
@@ -387,6 +406,87 @@ impl GitRepo {
         }
     }
 
+    /// Stage tracked working-tree changes only (`git add -u`).
+    pub fn stage_tracked(&self) -> Result<(), String> {
+        self.run_checked(&["add", "-u"])
+    }
+
+    /// Push the current branch. When `set_upstream` is true, publish to `origin`.
+    pub fn push(&self, set_upstream: bool) -> Result<(), String> {
+        if set_upstream {
+            let branch = self.branch.clone();
+            self.run_checked(&["push", "-u", "origin", &branch])
+        } else {
+            self.run_checked(&["push"])
+        }
+    }
+
+    /// Soft-reset the latest commit (`git reset --soft HEAD~1`).
+    pub fn undo_last_commit(&self) -> Result<(), String> {
+        if !self.has_head() {
+            return Err("No commits to undo".to_string());
+        }
+        self.run_checked(&["reset", "--soft", "HEAD~1"])
+    }
+
+    /// Unified diff for every file in `scope` (used by the `View Diff` toolbar action).
+    pub fn combined_diff(&self, scope: DiffScope) -> String {
+        let args: &[&str] = match scope {
+            DiffScope::Staged => &["diff", "--cached", "--no-color", "--unified=3"],
+            DiffScope::Unstaged => &["diff", "--no-color", "--unified=3"],
+            DiffScope::Uncommitted => {
+                if self.has_head() {
+                    &["diff", "HEAD", "--no-color", "--unified=3"]
+                } else {
+                    &["diff", "--cached", "--no-color", "--unified=3"]
+                }
+            }
+        };
+
+        let mut out = self
+            .run_git(args)
+            .ok()
+            .filter(|output| output.status.success())
+            .map(|output| String::from_utf8_lossy(&output.stdout).into_owned())
+            .unwrap_or_default();
+
+        if !matches!(scope, DiffScope::Staged) {
+            for entry in &self.changes {
+                if entry.group == ChangeGroup::Untracked {
+                    out.push_str(&self.untracked_diff(&entry.path));
+                }
+            }
+        }
+        out
+    }
+
+    fn untracked_diff(&self, rel_path: &str) -> String {
+        let normalized = normalize_rel_path(rel_path);
+        let abs = self.workdir.join(normalized);
+        let Ok(bytes) = std::fs::read(&abs) else {
+            return String::new();
+        };
+        if bytes.len() > MAX_UNTRACKED_STAT_BYTES
+            || is_binary_bytes(&bytes[..bytes.len().min(BINARY_CHECK_BYTES)])
+        {
+            return format!(
+                "diff --git a/{normalized} b/{normalized}\nBinary files /dev/null and b/{normalized} differ\n"
+            );
+        }
+        let text = String::from_utf8_lossy(&bytes);
+        let lines: Vec<&str> = text.lines().collect();
+        let mut out = format!(
+            "diff --git a/{normalized} b/{normalized}\nnew file mode 100644\n--- /dev/null\n+++ b/{normalized}\n@@ -0,0 +1,{} @@\n",
+            lines.len()
+        );
+        for line in lines {
+            out.push('+');
+            out.push_str(line);
+            out.push('\n');
+        }
+        out
+    }
+
     /// Commit staged changes, or stage all first if nothing is currently staged.
     /// Returns the new short commit info on success.
     pub fn commit(&self, message: &str, stage_all_if_none: bool) -> Result<CommitInfo, String> {
@@ -448,6 +548,24 @@ impl GitRepo {
             return sym;
         }
         "main".to_string()
+    }
+
+    fn fetch_upstream(&self) -> Option<String> {
+        self.run_git_trimmed(&[
+            "rev-parse",
+            "--abbrev-ref",
+            "--symbolic-full-name",
+            "@{upstream}",
+        ])
+    }
+
+    fn fetch_ahead(&self) -> usize {
+        if self.upstream.is_none() {
+            return 0;
+        }
+        self.run_git_trimmed(&["rev-list", "--count", "@{upstream}..HEAD"])
+            .and_then(|raw| raw.parse::<usize>().ok())
+            .unwrap_or(0)
     }
 
     fn fetch_last_commit(&self) -> Option<CommitInfo> {
@@ -724,6 +842,10 @@ fn parse_numstat_z(stdout: &[u8]) -> HashMap<String, (usize, usize)> {
     }
 
     stats
+}
+
+fn is_binary_bytes(bytes: &[u8]) -> bool {
+    bytes.iter().take(BINARY_CHECK_BYTES).any(|&b| b == 0)
 }
 
 fn count_untracked_lines(path: &Path) -> usize {
@@ -1171,9 +1293,80 @@ mod tests {
             last_commit: None,
             changes: Vec::new(),
             status_by_path: HashMap::new(),
+            upstream: None,
+            ahead: 0,
         };
 
         assert!(repo.history(10).is_empty());
         assert!(repo.commit_detail("HEAD").is_none());
+    }
+
+    #[test]
+    fn combined_diff_stage_tracked_upstream_push_and_undo() {
+        let dir = TempDir::new("toolbar");
+        dir.init_repo();
+        let remote = TempDir::new("toolbar-remote");
+        let init_remote = Command::new("git")
+            .args(["init", "--bare", "-b", "main"])
+            .current_dir(remote.path())
+            .output()
+            .expect("init bare remote");
+        assert!(init_remote.status.success());
+
+        dir.write("a.txt", b"one\n");
+        dir.git(&["add", "-A"]);
+        dir.git(&["commit", "-m", "seed"]);
+        dir.git(&[
+            "remote",
+            "add",
+            "origin",
+            remote.path().to_str().expect("utf-8 remote path"),
+        ]);
+
+        let mut repo = GitRepo::detect(dir.path()).expect("detect");
+        assert!(repo.upstream.is_none());
+        repo.push(true).expect("publish branch");
+        repo.refresh();
+        assert_eq!(repo.upstream.as_deref(), Some("origin/main"));
+        assert_eq!(repo.ahead, 0);
+
+        // Working diff: a tracked modification plus an untracked file.
+        dir.write("a.txt", b"one\ntwo\n");
+        dir.write("u.txt", b"untracked\n");
+        repo.refresh();
+        let uncommitted = repo.combined_diff(DiffScope::Uncommitted);
+        assert!(uncommitted.contains("a.txt"), "{uncommitted}");
+        assert!(uncommitted.contains("+two"), "{uncommitted}");
+        assert!(uncommitted.contains("u.txt"), "{uncommitted}");
+        assert!(uncommitted.contains("+untracked"), "{uncommitted}");
+        let staged = repo.combined_diff(DiffScope::Staged);
+        assert!(!staged.contains("u.txt"), "{staged}");
+
+        // `git add -u` stages only the tracked file.
+        repo.stage_tracked().expect("stage tracked");
+        repo.refresh();
+        assert!(repo.changes.iter().any(|c| c.path == "a.txt" && c.staged));
+        assert!(repo.changes.iter().any(|c| c.path == "u.txt" && !c.staged));
+        repo.unstage_all().expect("unstage all");
+        repo.refresh();
+
+        // Commit ahead of upstream, push it, then soft-undo it.
+        dir.git(&["add", "-A"]);
+        dir.git(&["commit", "-m", "second"]);
+        repo.refresh();
+        assert_eq!(repo.ahead, 1);
+        repo.push(false).expect("push");
+        repo.refresh();
+        assert_eq!(repo.ahead, 0);
+
+        repo.undo_last_commit().expect("undo");
+        repo.refresh();
+        assert_eq!(
+            repo.last_commit
+                .as_ref()
+                .map(|commit| commit.subject.as_str()),
+            Some("seed")
+        );
+        assert!(!repo.changes.is_empty(), "soft reset restores the index");
     }
 }

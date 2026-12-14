@@ -89,15 +89,21 @@ Visual reference: `prototype.html` (**Boxed** style · **Tokyo Night** theme).
   - The commit's first changed file opens in Pane `[2]` as a **parent → commit** Split/Unified diff (`git show <parent>:<path>` vs `git show <commit>:<path>`); selecting another file updates the viewer.
   - The viewer is pinned while showing a commit diff, so the 5s auto-refresh cannot replace it. `Esc` / `←` / `h` returns to the commit list.
   - Re-selecting `History` or auto-refreshing keeps the selected commit by hash; new commits appear in the list automatically.
-- **Grouped list:** `STAGED`, `UNSTAGED`, `UNTRACKED` with status badges and `+N -M` diff stats.
+- **Changes toolbar:**
+  - `Uncommitted` scope dropdown: `Uncommitted` (staged + unstaged + untracked), `Staged`, or `Unstaged`.
+  - Status filter: `All`, `Modified`, `Added`, `Deleted`, `Untracked`.
+  - `View Diff +N -M` opens one combined unified diff for the current scope in Pane `[2]` (untracked files are synthesized as added-file diffs).
+  - `Stage All` split button: the main click stages everything; the chevron menu offers `Stage All` / `Unstage All`.
+- **Grouped list:** collapsible `Tracked` / `Untracked` sections with counts, merged one row per path, colored square status icons, per-file staging checkboxes, and `+N -M` stats.
 - Selecting any item opens its diff in Pane `[2]` and syncs selection in Pane `[1]`.
 - **Stage / Unstage:**
-  - Toggle single file with `Space` (or clicking `+` / `−`).
-  - Stage all / Unstage all via `a` / `u` (or `+ all` / `− all`).
+  - Toggle single file with `Space`, the row checkbox, or the section checkbox.
+  - Stage all / Unstage all via `a` / `u` or the `Stage All` split menu.
+- **Branch bar:** `⎇ branch` plus an `↑ N Push` split button; when no upstream exists it offers `Publish branch`.
 - **Commit Box (docked at bottom of Pane `[3]`):**
-  - Multi-line commit message input (`c` to focus, `Esc` to return to navigation).
-  - Primary button: **`✓ Commit (N staged)`** — or **`✓ Stage all & Commit (N)`** if nothing is staged yet.
-  - Submit via button click or `Ctrl+Enter` (runs `git commit -m <msg>`, or `git add -A && git commit -m <msg>` when staging all).
+  - Multi-line commit message input (`c` to focus, `Esc` to return to navigation) with a `⤢` expand toggle.
+  - Primary **`Commit Tracked`** / **`Commit All`** split button (tracked-only by default; the menu switches mode). Submits staged changes, or stages tracked/all first when nothing is staged yet.
+  - Latest commit line with undo (`↶`, `git reset --soft HEAD~1`) and copy-hash (`⧉`) actions.
   - 1-line **latest commit** preview (`● <short-hash> <subject>` via `git log -1 --format="%h %s"`).
 - **Non-Git Directory Mode:**
   - Hides the commit box and shows a clean `"Not a git repository"` empty state in Pane `[3]`.

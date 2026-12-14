@@ -442,7 +442,9 @@ impl ViewerPane {
                 );
             }
             _ => {
-                let msg = if doc.diff.is_some() {
+                let msg = if doc.abs_path.is_dir() {
+                    "Combined diff · read-only snapshot · r to refresh"
+                } else if doc.diff.is_some() {
                     "Git gutter active · click changed line to peek · [d] switch"
                 } else {
                     "Clean file · no uncommitted changes"
