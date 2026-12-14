@@ -52,6 +52,38 @@ pub struct CommitInfo {
     pub subject: String,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CommitSummary {
+    /// Full 40-char commit hash.
+    pub hash: String,
+    /// Abbreviated hash (e.g. `4e8a1b2`).
+    pub short_hash: String,
+    pub subject: String,
+    pub author: String,
+    /// Relative author date (e.g. `3 minutes ago`).
+    pub date: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CommitFile {
+    /// Repo-relative path using `/` separators; the new path for renames.
+    pub path: String,
+    /// Display status badge: `'M'`, `'A'`, `'D'`, or `'R'`.
+    pub status: char,
+    pub additions: usize,
+    pub deletions: usize,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CommitDetail {
+    pub summary: CommitSummary,
+    /// Commit body (`%b`), trimmed.
+    pub message: String,
+    /// Full hash of the first parent; `None` for a root commit.
+    pub parent: Option<String>,
+    pub files: Vec<CommitFile>,
+}
+
 #[derive(Clone, Debug)]
 pub struct GitRepo {
     pub workdir: PathBuf,
@@ -153,16 +185,152 @@ impl GitRepo {
 
     /// Read file contents at `HEAD:<rel_path>` if it exists in HEAD.
     pub fn show_head(&self, rel_path: &str) -> Option<String> {
+        self.show_blob("HEAD", rel_path)
+    }
+
+    /// Read file contents at `<rev>:<rel_path>` if it exists at that revision.
+    pub fn show_blob(&self, rev: &str, rel_path: &str) -> Option<String> {
         let normalized = normalize_rel_path(rel_path);
-        let spec = format!("HEAD:{normalized}");
+        let spec = format!("{rev}:{normalized}");
         let output = self.run_git(&["show", &spec]).ok()?;
         if !output.status.success() {
             return None;
         }
-        if output.stdout.iter().take(BINARY_CHECK_BYTES).any(|&b| b == 0) {
+        if output
+            .stdout
+            .iter()
+            .take(BINARY_CHECK_BYTES)
+            .any(|&b| b == 0)
+        {
             return None;
         }
         Some(String::from_utf8_lossy(&output.stdout).into_owned())
+    }
+
+    /// List the most recent commits, newest first.
+    pub fn history(&self, limit: usize) -> Vec<CommitSummary> {
+        if limit == 0 {
+            return Vec::new();
+        }
+        let count = format!("-n{limit}");
+        let output = self
+            .run_git(&[
+                "log",
+                &count,
+                "--no-color",
+                "--format=%H%x1f%h%x1f%an%x1f%ar%x1f%s",
+            ])
+            .ok();
+        let Some(output) = output else {
+            return Vec::new();
+        };
+        if !output.status.success() {
+            return Vec::new();
+        }
+        let raw = String::from_utf8_lossy(&output.stdout);
+        parse_history(&raw)
+    }
+
+    /// Read metadata and changed-file stats for `hash`.
+    pub fn commit_detail(&self, hash: &str) -> Option<CommitDetail> {
+        let output = self
+            .run_git(&[
+                "show",
+                "-s",
+                "--no-color",
+                "--format=%H%x1f%h%x1f%an%x1f%ar%x1f%s%x1f%b%x1f%P",
+                hash,
+            ])
+            .ok()?;
+        if !output.status.success() {
+            return None;
+        }
+
+        let raw = String::from_utf8_lossy(&output.stdout);
+        let record = raw.trim_end_matches(['\r', '\n']);
+        let mut parts = record.splitn(7, '\u{001f}');
+        let full_hash = parts.next()?;
+        let short_hash = parts.next()?;
+        let author = parts.next()?;
+        let date = parts.next()?;
+        let subject = parts.next()?;
+        let message = parts.next()?.trim().to_string();
+        let parents = parts.next().unwrap_or("");
+        if full_hash.is_empty() {
+            return None;
+        }
+
+        let parent = parents
+            .split_whitespace()
+            .next()
+            .filter(|p| !p.is_empty())
+            .map(str::to_string);
+
+        let summary = CommitSummary {
+            hash: full_hash.to_string(),
+            short_hash: short_hash.to_string(),
+            subject: subject.to_string(),
+            author: author.to_string(),
+            date: date.to_string(),
+        };
+
+        let files = self.commit_files(hash);
+
+        Some(CommitDetail {
+            summary,
+            message,
+            parent,
+            files,
+        })
+    }
+
+    fn commit_files(&self, hash: &str) -> Vec<CommitFile> {
+        let numstat = self
+            .run_git(&[
+                "diff-tree",
+                "--no-commit-id",
+                "--root",
+                "-r",
+                "-M",
+                "--numstat",
+                "-z",
+                hash,
+            ])
+            .ok()
+            .filter(|out| out.status.success())
+            .map(|out| parse_numstat_z(&out.stdout))
+            .unwrap_or_default();
+
+        let name_status = self
+            .run_git(&[
+                "diff-tree",
+                "--no-commit-id",
+                "--root",
+                "-r",
+                "-M",
+                "--name-status",
+                "-z",
+                hash,
+            ])
+            .ok()
+            .filter(|out| out.status.success())
+            .map(|out| parse_name_status_z(&out.stdout))
+            .unwrap_or_default();
+
+        let mut files: Vec<CommitFile> = name_status
+            .into_iter()
+            .map(|(path, status)| {
+                let (additions, deletions) = numstat.get(&path).copied().unwrap_or((0, 0));
+                CommitFile {
+                    path,
+                    status,
+                    additions,
+                    deletions,
+                }
+            })
+            .collect();
+        files.sort_by(|a, b| a.path.cmp(&b.path));
+        files
     }
 
     /// Read raw unified diff for `rel_path` (staged or unstaged).
@@ -439,6 +607,70 @@ fn parse_porcelain_z(stdout: &[u8]) -> Vec<ChangedFile> {
                 additions: 0,
                 deletions: 0,
             });
+        }
+    }
+
+    entries
+}
+
+fn parse_history(raw: &str) -> Vec<CommitSummary> {
+    let mut commits = Vec::new();
+    for line in raw.lines() {
+        if line.is_empty() {
+            continue;
+        }
+        let mut parts = line.splitn(5, '\u{001f}');
+        let (Some(hash), Some(short_hash), Some(author), Some(date), Some(subject)) = (
+            parts.next(),
+            parts.next(),
+            parts.next(),
+            parts.next(),
+            parts.next(),
+        ) else {
+            continue;
+        };
+        if hash.is_empty() {
+            continue;
+        }
+        commits.push(CommitSummary {
+            hash: hash.to_string(),
+            short_hash: short_hash.to_string(),
+            subject: subject.to_string(),
+            author: author.to_string(),
+            date: date.to_string(),
+        });
+    }
+    commits
+}
+
+fn parse_name_status_z(stdout: &[u8]) -> Vec<(String, char)> {
+    let tokens = split_nul_tokens(stdout);
+    let mut entries = Vec::new();
+    let mut i = 0;
+
+    while i < tokens.len() {
+        let status_token = String::from_utf8_lossy(tokens[i]).into_owned();
+        i += 1;
+
+        let Some(raw_status) = status_token.chars().next() else {
+            continue;
+        };
+
+        // Renames/copies emit "<status>\0<old path>\0<new path>\0"; use the new path.
+        if matches!(raw_status, 'R' | 'C') {
+            if i + 1 >= tokens.len() {
+                break;
+            }
+            let new_path = String::from_utf8_lossy(tokens[i + 1]).into_owned();
+            i += 2;
+            entries.push((new_path, map_status_char(raw_status)));
+        } else {
+            if i >= tokens.len() {
+                break;
+            }
+            let path = String::from_utf8_lossy(tokens[i]).into_owned();
+            i += 1;
+            entries.push((path, map_status_char(raw_status)));
         }
     }
 
@@ -754,7 +986,14 @@ mod tests {
                 ("a.txt", ChangeGroup::Unstaged, 'M', false, 1, 0),
                 ("del.txt", ChangeGroup::Unstaged, 'D', false, 0, 2),
                 ("blob.bin", ChangeGroup::Untracked, '?', false, 0, 0),
-                ("notes unicode.txt", ChangeGroup::Untracked, '?', false, 2, 0),
+                (
+                    "notes unicode.txt",
+                    ChangeGroup::Untracked,
+                    '?',
+                    false,
+                    2,
+                    0
+                ),
             ]
         );
 
@@ -782,10 +1021,12 @@ mod tests {
         let mut repo_after = repo.clone();
         repo_after.refresh();
         assert_eq!(repo_after.staged_count(), 1);
-        assert!(repo_after
-            .changes
-            .iter()
-            .any(|c| c.path == "a.txt" && c.group == ChangeGroup::Unstaged && c.additions == 3));
+        assert!(
+            repo_after
+                .changes
+                .iter()
+                .any(|c| c.path == "a.txt" && c.group == ChangeGroup::Unstaged && c.additions == 3)
+        );
 
         repo_after.unstage_all().expect("unstage_all with HEAD");
         repo_after.refresh();
@@ -804,5 +1045,135 @@ mod tests {
         let repo = GitRepo::detect(dir.path()).expect("detect detached repo");
         let last = repo.last_commit.as_ref().expect("last commit");
         assert_eq!(repo.branch, last.hash);
+    }
+
+    fn seeded_repo(label: &str) -> (TempDir, GitRepo, String) {
+        let dir = TempDir::new(label);
+        dir.init_repo();
+        dir.write("a.txt", b"alpha\nbeta\n");
+        dir.git(&["add", "-A"]);
+        dir.git(&["commit", "-m", "first commit"]);
+        let first_hash = dir.git(&["rev-parse", "HEAD"]).trim().to_string();
+
+        dir.write("a.txt", b"alpha\nbeta modified\ngamma\n");
+        dir.write("b.txt", b"new file\n");
+        dir.git(&["add", "-A"]);
+        dir.git(&["commit", "-m", "second commit\n\nbody text here"]);
+
+        let repo = GitRepo::detect(dir.path()).expect("detect repo");
+        (dir, repo, first_hash)
+    }
+
+    #[test]
+    fn history_returns_newest_first_with_metadata() {
+        let (_dir, repo, first_hash) = seeded_repo("history");
+        assert!(repo.history(0).is_empty());
+
+        let commits = repo.history(10);
+        assert_eq!(commits.len(), 2);
+        assert_eq!(commits[0].subject, "second commit");
+        assert_eq!(commits[1].subject, "first commit");
+        assert_eq!(commits[1].hash, first_hash);
+
+        for commit in &commits {
+            assert_eq!(commit.hash.len(), 40);
+            assert!(commit.hash.starts_with(&commit.short_hash));
+            assert!(commit.short_hash.starts_with(&commit.hash[..7]));
+            assert!(!commit.author.is_empty());
+            assert!(!commit.date.is_empty());
+            assert!(!commit.subject.is_empty());
+        }
+
+        // Limit is honored.
+        assert_eq!(repo.history(1).len(), 1);
+        assert_eq!(repo.history(1)[0].subject, "second commit");
+    }
+
+    #[test]
+    fn commit_detail_reports_parent_and_files() {
+        let (dir, repo, first_hash) = seeded_repo("detail");
+        let head_hash = dir.git(&["rev-parse", "HEAD"]).trim().to_string();
+
+        let detail = repo.commit_detail(&head_hash).expect("head detail");
+        assert_eq!(detail.summary.subject, "second commit");
+        assert_eq!(detail.summary.hash, head_hash);
+        assert_eq!(detail.message, "body text here");
+        assert_eq!(detail.parent.as_deref(), Some(first_hash.as_str()));
+
+        assert_eq!(detail.files.len(), 2);
+        let modified = detail
+            .files
+            .iter()
+            .find(|f| f.path == "a.txt")
+            .expect("modified file");
+        assert_eq!(modified.status, 'M');
+        assert!(modified.additions > 0);
+        assert!(modified.deletions > 0);
+
+        let added = detail
+            .files
+            .iter()
+            .find(|f| f.path == "b.txt")
+            .expect("added file");
+        assert_eq!(added.status, 'A');
+        assert_eq!(added.additions, 1);
+        assert_eq!(added.deletions, 0);
+
+        // Root commit has no parent and its single file is added.
+        let root = repo.commit_detail(&first_hash).expect("root detail");
+        assert_eq!(root.summary.subject, "first commit");
+        assert_eq!(root.parent, None);
+        assert_eq!(root.files.len(), 1);
+        assert_eq!(root.files[0].path, "a.txt");
+        assert_eq!(root.files[0].status, 'A');
+        assert_eq!(root.files[0].additions, 2);
+        assert_eq!(root.files[0].deletions, 0);
+
+        assert!(repo.commit_detail("does-not-exist").is_none());
+    }
+
+    #[test]
+    fn show_blob_reads_revisions_and_rejects_missing_binary() {
+        let (dir, repo, _first_hash) = seeded_repo("blob");
+
+        assert_eq!(
+            repo.show_blob("HEAD", "a.txt").as_deref(),
+            Some("alpha\nbeta modified\ngamma\n")
+        );
+        assert_eq!(
+            repo.show_blob("HEAD~1", "a.txt").as_deref(),
+            Some("alpha\nbeta\n")
+        );
+        // Leading "./" is normalized away.
+        assert_eq!(
+            repo.show_blob("HEAD", "./a.txt").as_deref(),
+            Some("alpha\nbeta modified\ngamma\n")
+        );
+
+        assert_eq!(repo.show_blob("HEAD", "missing.txt"), None);
+        assert_eq!(repo.show_blob("does-not-exist", "a.txt"), None);
+
+        dir.write("blob.bin", b"\x00\x01\x02binary\n");
+        dir.git(&["add", "-A"]);
+        dir.git(&["commit", "-m", "add binary"]);
+        let refreshed = GitRepo::detect(dir.path()).expect("redetect");
+        assert_eq!(refreshed.show_blob("HEAD", "blob.bin"), None);
+        // Text files still work after the binary commit.
+        assert!(refreshed.show_blob("HEAD", "a.txt").is_some());
+    }
+
+    #[test]
+    fn history_and_detail_are_empty_for_non_git_dir() {
+        let dir = TempDir::new("no-git-history");
+        let repo = GitRepo {
+            workdir: dir.path().to_path_buf(),
+            branch: String::new(),
+            last_commit: None,
+            changes: Vec::new(),
+            status_by_path: HashMap::new(),
+        };
+
+        assert!(repo.history(10).is_empty());
+        assert!(repo.commit_detail("HEAD").is_none());
     }
 }

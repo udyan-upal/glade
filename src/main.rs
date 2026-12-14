@@ -1,5 +1,5 @@
-use opentui::prelude::*;
 use glade::app::AppState;
+use opentui::prelude::*;
 use std::path::{Path, PathBuf};
 
 #[derive(Debug, PartialEq, Eq)]
@@ -26,13 +26,17 @@ where
                     continue;
                 }
                 s if s.starts_with('-') && s != "-" => {
-                    return Err(format!("unknown option: {s}\nTry 'glade --help' for usage."));
+                    return Err(format!(
+                        "unknown option: {s}\nTry 'glade --help' for usage."
+                    ));
                 }
                 _ => {}
             }
         }
         if path.is_some() {
-            return Err(format!("unexpected extra argument: {arg}\nTry 'glade --help' for usage."));
+            return Err(format!(
+                "unexpected extra argument: {arg}\nTry 'glade --help' for usage."
+            ));
         }
         path = Some(PathBuf::from(arg));
     }
@@ -47,7 +51,8 @@ fn validate_and_canonicalize(path: &Path) -> std::result::Result<PathBuf, String
     if !path.is_dir() {
         return Err(format!("not a directory: {}", path.display()));
     }
-    std::fs::canonicalize(path).map_err(|err| format!("failed to resolve {}: {err}", path.display()))
+    std::fs::canonicalize(path)
+        .map_err(|err| format!("failed to resolve {}: {err}", path.display()))
 }
 
 fn print_help() {
@@ -115,7 +120,10 @@ mod tests {
 
     #[test]
     fn cli_parses_defaults_flags_and_paths() {
-        assert_eq!(parse_args(args(&["glade"])), Ok(CliAction::Run(PathBuf::from("."))));
+        assert_eq!(
+            parse_args(args(&["glade"])),
+            Ok(CliAction::Run(PathBuf::from(".")))
+        );
         assert_eq!(
             parse_args(args(&["glade", "/tmp"])),
             Ok(CliAction::Run(PathBuf::from("/tmp")))
@@ -123,7 +131,10 @@ mod tests {
         assert_eq!(parse_args(args(&["glade", "-h"])), Ok(CliAction::Help));
         assert_eq!(parse_args(args(&["glade", "--help"])), Ok(CliAction::Help));
         assert_eq!(parse_args(args(&["glade", "-V"])), Ok(CliAction::Version));
-        assert_eq!(parse_args(args(&["glade", "--version"])), Ok(CliAction::Version));
+        assert_eq!(
+            parse_args(args(&["glade", "--version"])),
+            Ok(CliAction::Version)
+        );
         assert_eq!(
             parse_args(args(&["glade", "--", "-weird-dir"])),
             Ok(CliAction::Run(PathBuf::from("-weird-dir")))

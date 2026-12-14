@@ -155,7 +155,11 @@ impl FileTree {
     }
 
     /// Expand ancestors and move cursor to match `rel_path` (when syncing from Git Changes).
-    pub fn select_rel_path(&mut self, rel_path: &str, _git_statuses: &HashMap<String, char>) -> bool {
+    pub fn select_rel_path(
+        &mut self,
+        rel_path: &str,
+        _git_statuses: &HashMap<String, char>,
+    ) -> bool {
         let normalized = rel_path.trim_start_matches("./").trim_end_matches('/');
         if normalized.is_empty() {
             return false;

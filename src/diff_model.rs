@@ -587,10 +587,11 @@ mod tests {
         }
 
         assert_eq!(diff.file_lines.len(), 3);
-        assert!(diff
-            .file_lines
-            .iter()
-            .all(|l| l.change.is_none() && l.hunk_id.is_none()));
+        assert!(
+            diff.file_lines
+                .iter()
+                .all(|l| l.change.is_none() && l.hunk_id.is_none())
+        );
     }
 
     #[test]

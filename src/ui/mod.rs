@@ -2,10 +2,10 @@ pub mod file_tree;
 pub mod git_changes;
 pub mod viewer;
 
-use crate::app::{AppState, FocusPane, ViewMode};
+use crate::app::{AppState, FocusPane, HistoryView, RightTab, ViewMode, is_markdown_path};
 use crate::theme;
 use crate::ui::file_tree::{FileTreeCallbacks, FileTreePane};
-use crate::ui::git_changes::{GitChangesCallbacks, GitChangesPane};
+use crate::ui::git_changes::{GitChangesCallbacks, GitChangesPane, GitChangesRender};
 use crate::ui::viewer::{ViewerCallbacks, ViewerPane};
 use opentui::prelude::*;
 use std::cell::RefCell;
@@ -46,10 +46,14 @@ impl UiController {
         );
         self.git_changes.render(
             &self.app,
-            state.git.as_ref(),
-            state.git_cursor,
-            state.focus == FocusPane::GitChanges,
-            state.commit_focused,
+            GitChangesRender {
+                git: state.git.as_ref(),
+                git_cursor: state.git_cursor,
+                active: state.focus == FocusPane::GitChanges,
+                commit_focused: state.commit_focused,
+                right_tab: state.right_tab,
+                history: &state.history,
+            },
         );
 
         self.status_path.set_text(shorten_path(&state.root));
@@ -59,16 +63,12 @@ impl UiController {
                     .set_text(git.branch.clone().fg(theme::GIT_ADD));
             }
             None => {
-                self.status_branch
-                    .set_text("(no git)".fg(theme::MUTED));
+                self.status_branch.set_text("(no git)".fg(theme::MUTED));
             }
         }
         match &state.toast {
             Some(msg) => {
-                let single_line = msg
-                    .split_whitespace()
-                    .collect::<Vec<_>>()
-                    .join(" ");
+                let single_line = msg.split_whitespace().collect::<Vec<_>>().join(" ");
                 self.status_toast
                     .set_text(format!("· {single_line}").fg(theme::GIT_MOD).bold());
                 self.status_toast.visible(true);
@@ -119,6 +119,8 @@ impl UiController {
                 s.push(" stage  ".fg(theme::MUTED));
                 s.push("c".fg(theme::FG).bold());
                 s.push(" commit  ".fg(theme::MUTED));
+                s.push("g".fg(theme::FG).bold());
+                s.push(" changes/history  ".fg(theme::MUTED));
             }
             s.push("r".fg(theme::FG).bold());
             s.push(" refresh  ".fg(theme::MUTED));
@@ -225,6 +227,27 @@ impl UiController {
             return;
         }
 
+        if key.matches("g") {
+            let has_git = self.state.borrow().git.is_some();
+            if has_git {
+                {
+                    let mut state = self.state.borrow_mut();
+                    state.focus = FocusPane::GitChanges;
+                    state.toggle_right_tab();
+                    if state.right_tab == RightTab::History {
+                        state.ensure_history_loaded();
+                    }
+                }
+                self.render_all();
+            } else {
+                self.state.borrow_mut().toast = Some("Not a git repository".to_string());
+                self.render_all();
+            }
+            cx.stop_propagation();
+            cx.prevent_default();
+            return;
+        }
+
         if key.matches("d") {
             let mode_changed = {
                 let mut state = self.state.borrow_mut();
@@ -242,11 +265,33 @@ impl UiController {
             return;
         }
 
+        if key.matches("p") {
+            let is_markdown = {
+                let mut state = self.state.borrow_mut();
+                let is_markdown = state
+                    .viewer
+                    .as_ref()
+                    .is_some_and(|doc| is_markdown_path(&doc.rel_path));
+                if is_markdown {
+                    state.set_view_mode(ViewMode::Preview);
+                }
+                is_markdown
+            };
+            if is_markdown {
+                self.viewer.reset_scroll();
+                self.render_all();
+                cx.stop_propagation();
+                cx.prevent_default();
+            }
+            return;
+        }
+
         if key.matches("c") {
             let has_git = {
                 let mut state = self.state.borrow_mut();
                 if state.git.is_some() {
                     state.focus = FocusPane::GitChanges;
+                    state.set_right_tab(RightTab::Changes);
                     state.commit_focused = true;
                     true
                 } else {
@@ -285,6 +330,17 @@ impl UiController {
             };
             if had_peek {
                 self.render_all();
+            } else {
+                let on_history_detail = {
+                    let state = self.state.borrow();
+                    state.focus == FocusPane::GitChanges
+                        && state.right_tab == RightTab::History
+                        && state.history.view == HistoryView::Detail
+                };
+                if on_history_detail {
+                    self.state.borrow_mut().history_back();
+                    self.render_all();
+                }
             }
             cx.stop_propagation();
             cx.prevent_default();
@@ -334,7 +390,8 @@ impl UiController {
             if is_file {
                 let prev_path = state.viewer.as_ref().map(|v| v.rel_path.clone());
                 state.open_selected_tree_item(false);
-                reset_viewer_scroll = state.viewer.as_ref().map(|v| v.rel_path.clone()) != prev_path;
+                reset_viewer_scroll =
+                    state.viewer.as_ref().map(|v| v.rel_path.clone()) != prev_path;
             } else {
                 state.tree.expand_selected(&statuses);
             }
@@ -380,6 +437,14 @@ impl UiController {
             return;
         }
 
+        let tab = self.state.borrow().right_tab;
+        match tab {
+            RightTab::Changes => self.handle_changes_pane_key(cx, key),
+            RightTab::History => self.handle_history_pane_key(cx, key),
+        }
+    }
+
+    fn handle_changes_pane_key(&self, cx: &mut Cx<'_>, key: &KeyEvent) {
         let mut handled = true;
         let mut reset_viewer_scroll = false;
 
@@ -415,16 +480,64 @@ impl UiController {
             cx.prevent_default();
         }
     }
+
+    fn handle_history_pane_key(&self, cx: &mut Cx<'_>, key: &KeyEvent) {
+        let mut handled = true;
+        let mut reset_viewer_scroll = false;
+
+        let view = self.state.borrow().history.view;
+
+        if key.matches("j") || key.matches("down") {
+            self.state.borrow_mut().move_history_cursor(1);
+        } else if key.matches("k") || key.matches("up") {
+            self.state.borrow_mut().move_history_cursor(-1);
+        } else if key.matches("ctrl+d") || key.matches("pagedown") {
+            self.state.borrow_mut().move_history_cursor(10);
+        } else if key.matches("ctrl+u") || key.matches("pageup") {
+            self.state.borrow_mut().move_history_cursor(-10);
+        } else if key.matches("enter") || key.matches("space") {
+            let opened = match view {
+                HistoryView::Commits => {
+                    let idx = self.state.borrow().history.cursor;
+                    self.state.borrow_mut().open_history_commit(idx)
+                }
+                HistoryView::Detail => {
+                    let idx = self.state.borrow().history.detail_cursor;
+                    self.state.borrow_mut().open_history_file(idx)
+                }
+            };
+            if opened {
+                reset_viewer_scroll = true;
+            }
+        } else if key.matches("h") || key.matches("left") {
+            match view {
+                HistoryView::Commits => {
+                    self.state.borrow_mut().set_right_tab(RightTab::Changes);
+                }
+                HistoryView::Detail => {
+                    self.state.borrow_mut().history_back();
+                }
+            }
+        } else {
+            handled = false;
+        }
+
+        if handled {
+            if reset_viewer_scroll {
+                self.viewer.reset_scroll();
+            }
+            self.render_all();
+            cx.stop_propagation();
+            cx.prevent_default();
+        }
+    }
 }
 
 /// Mount the 3-pane Boxed Tokyo Night UI and Status Bar onto `app` and wire all events.
 pub fn mount(app: &App, state: AppState) {
-    let status_badge = Text::new(
-        app,
-        " glade ".fg(theme::ACCENT_FG).bg(theme::ACCENT).bold(),
-    )
-    .shrink(0.0)
-    .wrap(WrapMode::None);
+    let status_badge = Text::new(app, " glade ".fg(theme::ACCENT_FG).bg(theme::ACCENT).bold())
+        .shrink(0.0)
+        .wrap(WrapMode::None);
 
     let status_path = Text::new(app, "")
         .fg(theme::FG)
@@ -491,16 +604,10 @@ pub fn mount(app: &App, state: AppState) {
                     if let Some(ctrl) = w_select_tree.upgrade() {
                         let doc_changed = {
                             let mut state = ctrl.state.borrow_mut();
-                            let prev = state
-                                .viewer
-                                .as_ref()
-                                .map(|v| (v.rel_path.clone(), v.mode));
+                            let prev = state.viewer.as_ref().map(|v| (v.rel_path.clone(), v.mode));
                             state.tree.cursor = idx;
                             state.open_selected_tree_item(force_diff);
-                            let next = state
-                                .viewer
-                                .as_ref()
-                                .map(|v| (v.rel_path.clone(), v.mode));
+                            let next = state.viewer.as_ref().map(|v| (v.rel_path.clone(), v.mode));
                             prev != next
                         };
                         if doc_changed {
@@ -551,6 +658,10 @@ pub fn mount(app: &App, state: AppState) {
         let w_unstage_all = weak.clone();
         let w_commit = weak.clone();
         let w_commit_focus = weak.clone();
+        let w_tab_change = weak.clone();
+        let w_open_commit = weak.clone();
+        let w_back_commits = weak.clone();
+        let w_open_commit_file = weak.clone();
         let git_changes = GitChangesPane::new(
             app,
             GitChangesCallbacks {
@@ -611,6 +722,42 @@ pub fn mount(app: &App, state: AppState) {
                         }
                     }
                 }),
+                on_tab_change: Rc::new(move |tab: RightTab| {
+                    if let Some(ctrl) = w_tab_change.upgrade() {
+                        {
+                            let mut state = ctrl.state.borrow_mut();
+                            state.set_right_tab(tab);
+                            if tab == RightTab::History {
+                                state.ensure_history_loaded();
+                            }
+                        }
+                        ctrl.render_all();
+                    }
+                }),
+                on_open_commit: Rc::new(move |idx: usize| {
+                    if let Some(ctrl) = w_open_commit.upgrade() {
+                        let opened = ctrl.state.borrow_mut().open_history_commit(idx);
+                        if opened {
+                            ctrl.viewer.reset_scroll();
+                        }
+                        ctrl.render_all();
+                    }
+                }),
+                on_back_to_commits: Rc::new(move || {
+                    if let Some(ctrl) = w_back_commits.upgrade() {
+                        ctrl.state.borrow_mut().history_back();
+                        ctrl.render_all();
+                    }
+                }),
+                on_open_commit_file: Rc::new(move |idx: usize| {
+                    if let Some(ctrl) = w_open_commit_file.upgrade() {
+                        let opened = ctrl.state.borrow_mut().open_history_file(idx);
+                        if opened {
+                            ctrl.viewer.reset_scroll();
+                        }
+                        ctrl.render_all();
+                    }
+                }),
             },
         );
 
@@ -653,12 +800,9 @@ pub fn mount(app: &App, state: AppState) {
     });
 
     let ctrl_resize = Rc::clone(&controller);
-    app.on_resize(move |_cx, width, _height| {
-        let (is_git, commit_focused) = {
-            let state = ctrl_resize.state.borrow();
-            (state.git.is_some(), state.commit_focused)
-        };
-        ctrl_resize.update_status_hints(width, is_git, commit_focused);
+    app.on_resize(move |_cx, _width, _height| {
+        // Re-render so width-dependent labels (tabs, status hints) match the new size.
+        ctrl_resize.render_all();
     });
 
     let ctrl_auto_refresh = Rc::clone(&controller);
@@ -731,7 +875,25 @@ mod tests {
     #[test]
     fn renders_three_pane_layout_and_status_bar_wide_and_narrow() {
         let dir = temp_dir("layout");
+        let run = |args: &[&str]| {
+            let out = std::process::Command::new("git")
+                .args(args)
+                .current_dir(&dir)
+                .output()
+                .unwrap();
+            assert!(
+                out.status.success(),
+                "{:?}: {}",
+                args,
+                String::from_utf8_lossy(&out.stderr)
+            );
+        };
+        run(&["init", "-b", "main"]);
+        run(&["config", "user.name", "Test User"]);
+        run(&["config", "user.email", "test@example.com"]);
         fs::write(dir.join("main.rs"), "fn main() {}\n").unwrap();
+        run(&["add", "-A"]);
+        run(&["commit", "-m", "init"]);
 
         let app = TestApp::new(158, 40);
         let state = AppState::load(dir.clone());
@@ -740,16 +902,23 @@ mod tests {
         let screen = app.text();
         assert!(screen.contains("[1] Files"), "missing [1] Files:\n{screen}");
         assert!(
-            screen.contains("[3] Git Changes"),
-            "missing [3] Git Changes:\n{screen}"
+            screen.contains("Changes ("),
+            "missing Changes header:\n{screen}"
         );
+        assert!(screen.contains("History"), "missing History tab:\n{screen}");
         assert!(screen.contains("glade"), "missing status badge:\n{screen}");
 
         // Narrow terminal sanity (100x28) should not panic, garble borders, or clip header counts.
         app.resize(100, 28);
         let narrow = app.text();
-        assert!(narrow.contains("1 items"), "narrow clipped Files count:\n{narrow}");
-        assert!(narrow.contains("[3] Git Changes"), "narrow missing Git Changes:\n{narrow}");
+        assert!(
+            narrow.contains("1 items"),
+            "narrow clipped Files count:\n{narrow}"
+        );
+        assert!(
+            narrow.contains("History"),
+            "narrow missing History tab:\n{narrow}"
+        );
 
         let _ = fs::remove_dir_all(&dir);
     }
@@ -769,7 +938,10 @@ mod tests {
             screen.contains("Not a git repository"),
             "expected non-git message:\n{screen}"
         );
-        assert!(screen.contains("(no git)"), "expected (no git) in status:\n{screen}");
+        assert!(
+            screen.contains("(no git)"),
+            "expected (no git) in status:\n{screen}"
+        );
         assert!(
             !screen.contains("Commit message"),
             "commit box should be hidden in non-git dir:\n{screen}"
@@ -830,7 +1002,10 @@ mod tests {
         mount(&app, state);
 
         let initial = app.text();
-        assert!(initial.contains("4e8a1b2"), "expected last commit hash:\n{initial}");
+        assert!(
+            initial.contains("4e8a1b2"),
+            "expected last commit hash:\n{initial}"
+        );
         assert!(initial.contains("STAGED") || initial.contains("UNSTAGED"));
 
         // Focus commit input via 'c'.
@@ -872,7 +1047,12 @@ mod tests {
                 .current_dir(&dir)
                 .output()
                 .unwrap();
-            assert!(out.status.success(), "{:?}: {}", args, String::from_utf8_lossy(&out.stderr));
+            assert!(
+                out.status.success(),
+                "{:?}: {}",
+                args,
+                String::from_utf8_lossy(&out.stderr)
+            );
         };
         run(&["init", "-b", "main"]);
         run(&["config", "user.name", "Test User"]);
@@ -891,33 +1071,59 @@ mod tests {
         assert!(initial.contains("main.rs"));
         assert!(initial.contains("UNSTAGED"));
 
-        // Cycle view mode with 'd': Split -> Unified -> File -> Split
-        app.press("d");
-        let unified = app.text();
-        assert!(unified.contains("Unified Diff"), "expected Unified Diff:\n{unified}");
+        // Default diff mode is Unified; cycle with 'd': Unified -> File -> Split -> Unified.
+        assert!(
+            initial.contains("Unified Diff"),
+            "modified files should open as Unified diff:\n{initial}"
+        );
 
         app.press("d");
         let file_view = app.text();
-        assert!(file_view.contains("Git gutter active"), "expected File view:\n{file_view}");
+        assert!(
+            file_view.contains("Git gutter active"),
+            "expected File view:\n{file_view}"
+        );
 
         app.press("d");
         let split_view = app.text();
-        assert!(split_view.contains("Original"), "expected Split Diff:\n{split_view}");
+        assert!(
+            split_view.contains("Original"),
+            "expected Split Diff:\n{split_view}"
+        );
+
+        app.press("d");
+        let unified_again = app.text();
+        assert!(
+            unified_again.contains("Unified Diff"),
+            "expected Unified Diff again:\n{unified_again}"
+        );
 
         // Switch to Git Changes pane, stage with Space, then commit via c + Ctrl+Enter.
         app.press("3");
         app.press("space");
         let staged_screen = app.text();
-        assert!(staged_screen.contains("STAGED"), "expected STAGED group:\n{staged_screen}");
-        assert!(staged_screen.contains("Commit (1 staged)"), "expected 1 staged button:\n{staged_screen}");
+        assert!(
+            staged_screen.contains("STAGED"),
+            "expected STAGED group:\n{staged_screen}"
+        );
+        assert!(
+            staged_screen.contains("Commit (1 staged)"),
+            "expected 1 staged button:\n{staged_screen}"
+        );
 
         app.press("c");
         app.type_text("feat: update x");
         app.press("ctrl+enter");
 
         let after_commit = app.text();
-        assert!(after_commit.contains("Working tree clean"), "expected clean tree after commit:\n{after_commit}");
-        assert!(after_commit.contains("feat: update x"), "expected new commit in preview:\n{after_commit}");
+        assert!(
+            after_commit.contains("Working tree clean"),
+            "expected clean tree after commit:\n{after_commit}"
+        );
+        assert!(
+            after_commit.contains("feat: update x"),
+            "expected new commit in preview:\n{after_commit}"
+        );
 
         let _ = fs::remove_dir_all(&dir);
     }
@@ -942,7 +1148,12 @@ mod tests {
                 .current_dir(&dir)
                 .output()
                 .unwrap();
-            assert!(out.status.success(), "{:?}: {}", args, String::from_utf8_lossy(&out.stderr));
+            assert!(
+                out.status.success(),
+                "{:?}: {}",
+                args,
+                String::from_utf8_lossy(&out.stderr)
+            );
         };
         run(&["init", "-b", "main"]);
         run(&["config", "user.name", "Test User"]);
@@ -963,7 +1174,10 @@ mod tests {
         let (ax, ay) = find_text_coords(&cap, "alpha.txt").expect("alpha.txt in tree");
         app.click(ax, ay);
         let after_alpha = app.text();
-        assert!(after_alpha.contains("[2] alpha.txt"), "expected alpha.txt open:\n{after_alpha}");
+        assert!(
+            after_alpha.contains("[2] alpha.txt"),
+            "expected alpha.txt open:\n{after_alpha}"
+        );
 
         // Now Pane [1] is active; single-click beta.rs inside Pane [3] (Git Changes).
         // Must BOTH focus Pane [3] AND open beta.rs diff on the VERY FIRST click!
@@ -993,7 +1207,8 @@ mod tests {
 
         // Now Pane [3] is active; single-click alpha.txt in Pane [1] (left pane).
         // Must BOTH focus Pane [1] AND open alpha.txt on the VERY FIRST click!
-        let (ax2, ay2) = find_text_coords(&after_right_click, "alpha.txt").expect("alpha.txt in Pane [1]");
+        let (ax2, ay2) =
+            find_text_coords(&after_right_click, "alpha.txt").expect("alpha.txt in Pane [1]");
         app.click(ax2, ay2);
         let after_left_click = app.render();
         assert_eq!(
@@ -1009,8 +1224,135 @@ mod tests {
         // Verify narrow 100x28 rendering with active git changes doesn't clip header counts.
         app.resize(100, 28);
         let narrow = app.text();
-        assert!(narrow.contains("2 items"), "narrow missing Pane [1] count:\n{narrow}");
-        assert!(narrow.contains("1 changed"), "narrow clipped Pane [3] count:\n{narrow}");
+        assert!(
+            narrow.contains("2 items"),
+            "narrow missing Pane [1] count:\n{narrow}"
+        );
+        // Counts are dropped on narrow panes so the tab names stay readable.
+        assert!(
+            narrow.contains("Changes"),
+            "narrow clipped Pane [3] tab:\n{narrow}"
+        );
+        assert!(
+            narrow.contains("History"),
+            "narrow missing History tab:\n{narrow}"
+        );
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn history_tab_commit_detail_diff_and_back_navigation() {
+        let dir = temp_dir("history_tab");
+        let run = |args: &[&str]| {
+            let out = std::process::Command::new("git")
+                .args(args)
+                .current_dir(&dir)
+                .output()
+                .unwrap();
+            assert!(
+                out.status.success(),
+                "{:?}: {}",
+                args,
+                String::from_utf8_lossy(&out.stderr)
+            );
+        };
+        run(&["init", "-b", "main"]);
+        run(&["config", "user.name", "Test User"]);
+        run(&["config", "user.email", "test@example.com"]);
+        fs::write(dir.join("main.rs"), "fn main() {\n    let x = 1;\n}\n").unwrap();
+        run(&["add", "-A"]);
+        run(&["commit", "-m", "first"]);
+        fs::write(dir.join("main.rs"), "fn main() {\n    let x = 2;\n}\n").unwrap();
+        run(&["add", "-A"]);
+        run(&["commit", "-m", "second"]);
+
+        let app = TestApp::new(158, 40);
+        let state = AppState::load(dir.clone());
+        mount(&app, state);
+
+        // Clicking the History tab in the Pane [3] header switches tabs.
+        let cap = app.render();
+        let (hx, hy) = find_text_coords(&cap, "History").expect("History tab in header");
+        app.click(hx, hy);
+        let after_click = app.text();
+        assert!(
+            after_click.contains("second"),
+            "clicking History should show commits:\n{after_click}"
+        );
+        assert!(
+            !after_click.contains("Working tree clean"),
+            "History tab should replace the Changes list:\n{after_click}"
+        );
+
+        // Back to Changes and into History again via the global `g` toggle.
+        app.press("g");
+        let changes = app.text();
+        assert!(
+            changes.contains("Changes ("),
+            "g should toggle back to Changes:\n{changes}"
+        );
+        app.press("g");
+        let history = app.text();
+        assert!(
+            history.contains("History"),
+            "g should show History tab:\n{history}"
+        );
+        assert!(
+            history.contains("second"),
+            "history should list latest commit subject:\n{history}"
+        );
+
+        // Enter on the newest commit opens the Detail (changed files) view.
+        app.press("enter");
+        let detail = app.render();
+        let file_in_pane = (0..40u16).any(|y| {
+            let line = detail.row(u32::from(y));
+            line.rfind("main.rs")
+                .is_some_and(|byte_idx| line[..byte_idx].chars().count() >= 100)
+        });
+        assert!(
+            file_in_pane,
+            "commit detail should list main.rs in Pane [3]:\n{}",
+            detail.text()
+        );
+        assert!(
+            detail.text().contains("second"),
+            "detail should keep commit subject visible:\n{}",
+            detail.text()
+        );
+
+        // Enter on the changed file renders its diff in the viewer.
+        app.press("enter");
+        let diff = app.text();
+        assert!(
+            diff.contains("let x = 2;"),
+            "viewer should show the newer revision line:\n{diff}"
+        );
+        assert!(
+            diff.contains("let x = 1;") || diff.contains("first"),
+            "viewer should show diff context from the parent revision:\n{diff}"
+        );
+
+        // Esc returns to the commit list (no hunk peek open).
+        app.press("esc");
+        let back_to_commits = app.text();
+        assert!(
+            back_to_commits.contains("second"),
+            "esc from detail should return to commit list:\n{back_to_commits}"
+        );
+
+        // Global `g` returns to the Changes list with the commit box visible.
+        app.press("g");
+        let final_changes = app.text();
+        assert!(
+            final_changes.contains("Changes ("),
+            "g should return to Changes tab:\n{final_changes}"
+        );
+        assert!(
+            final_changes.contains("Commit message"),
+            "commit box should be visible on Changes tab:\n{final_changes}"
+        );
 
         let _ = fs::remove_dir_all(&dir);
     }
@@ -1067,7 +1409,7 @@ mod tests {
             "expected new file after 5s auto-refresh:\n{at_5s}"
         );
         assert!(
-            at_5s.contains("2 changed"),
+            at_5s.contains("Changes (2)"),
             "expected git changes updated after 5s auto-refresh:\n{at_5s}"
         );
         assert!(

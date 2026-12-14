@@ -1,6 +1,6 @@
 //! Pane [2]: File / VS Code Split Diff / Unified Diff OpenTUI widget.
 
-use crate::app::{ViewMode, ViewerDocument};
+use crate::app::{ViewMode, ViewerDocument, is_markdown_path};
 use crate::diff_model::{
     DiffData, DiffHunk, FileLineMeta, FileLoadResult, LineChange, SplitCell, SplitCellKind,
     TextSegment, UnifiedLine, UnifiedLineKind,
@@ -8,6 +8,7 @@ use crate::diff_model::{
 use crate::highlight::{self, HighlightedDoc};
 use crate::theme;
 use opentui::prelude::*;
+use opentui::widget::MarkdownColors;
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -49,11 +50,13 @@ pub struct ViewerPane {
     pill_file: Text,
     pill_split: Text,
     pill_unified: Text,
+    pill_preview: Text,
     sub_header: View,
     scroll_box: ScrollBox,
     callbacks: ViewerCallbacks,
     has_doc: Rc<Cell<bool>>,
     has_diff: Rc<Cell<bool>>,
+    preview_available: Rc<Cell<bool>>,
     rendered_body: RefCell<Option<Option<BodySnapshot>>>,
 }
 
@@ -92,13 +95,21 @@ impl ViewerPane {
             .selectable(false)
             .mouse_pointer(MousePointer::POINTER);
 
+        let pill_preview = Text::new(app, " Preview ")
+            .fg(theme::DIM)
+            .bg(theme::BG)
+            .selectable(false)
+            .visible(false)
+            .mouse_pointer(MousePointer::POINTER);
+
         let switcher = View::new(app)
             .row()
             .shrink(0.0)
             .gap(1)
             .child(&pill_file)
             .child(&pill_split)
-            .child(&pill_unified);
+            .child(&pill_unified)
+            .child(&pill_preview);
 
         let header = View::new(app)
             .row()
@@ -174,6 +185,17 @@ impl ViewerPane {
                 }
             });
         }
+        let preview_available = Rc::new(Cell::new(false));
+        {
+            let on_mode = Rc::clone(&callbacks.on_mode_change);
+            let has_doc_flag = Rc::clone(&has_doc);
+            let preview_flag = Rc::clone(&preview_available);
+            pill_preview.on_click(move |_cx, _ev| {
+                if has_doc_flag.get() && preview_flag.get() {
+                    (on_mode)(ViewMode::Preview);
+                }
+            });
+        }
 
         Self {
             container,
@@ -181,23 +203,32 @@ impl ViewerPane {
             pill_file,
             pill_split,
             pill_unified,
+            pill_preview,
             sub_header,
             scroll_box,
             callbacks,
             has_doc,
             has_diff,
+            preview_available,
             rendered_body: RefCell::new(None),
         }
     }
 
     pub fn render(&self, app: &App, doc: Option<&ViewerDocument>, active: bool) {
-        self.container
-            .border_color(if active { theme::BORDER_ACTIVE } else { theme::BORDER });
+        self.container.border_color(if active {
+            theme::BORDER_ACTIVE
+        } else {
+            theme::BORDER
+        });
 
         let has_doc = doc.is_some();
         let has_diff = doc.is_some_and(|d| d.diff.is_some());
+        let preview_available = doc.is_some_and(|d| {
+            is_markdown_path(&d.rel_path) && matches!(d.content, FileLoadResult::Text(_))
+        });
         self.has_doc.set(has_doc);
         self.has_diff.set(has_diff);
+        self.preview_available.set(preview_available);
 
         self.render_header(doc, active);
         self.render_pills(doc);
@@ -292,14 +323,27 @@ impl ViewerPane {
         let mode = doc.map(effective_mode);
         let can_diff = doc.is_some_and(|d| d.diff.is_some());
         let has_doc = doc.is_some();
+        let preview_available = doc.is_some_and(|d| {
+            is_markdown_path(&d.rel_path) && matches!(d.content, FileLoadResult::Text(_))
+        });
 
         style_pill(&self.pill_file, mode == Some(ViewMode::File), has_doc);
-        style_pill(&self.pill_split, mode == Some(ViewMode::SplitDiff), can_diff);
+        style_pill(
+            &self.pill_split,
+            mode == Some(ViewMode::SplitDiff),
+            can_diff,
+        );
         style_pill(
             &self.pill_unified,
             mode == Some(ViewMode::UnifiedDiff),
             can_diff,
         );
+        style_pill(
+            &self.pill_preview,
+            mode == Some(ViewMode::Preview),
+            preview_available,
+        );
+        self.pill_preview.visible(preview_available);
     }
 
     fn render_sub_header(&self, app: &App, doc: Option<&ViewerDocument>) {
@@ -388,6 +432,15 @@ impl ViewerPane {
                     .truncate(true),
                 );
             }
+            (ViewMode::Preview, _) => {
+                self.sub_header.add(
+                    &Text::new(app, "Markdown preview · press p to return to source")
+                        .fg(theme::MUTED)
+                        .padding_x(1)
+                        .wrap(WrapMode::None)
+                        .truncate(true),
+                );
+            }
             _ => {
                 let msg = if doc.diff.is_some() {
                     "Git gutter active · click changed line to peek · [d] switch"
@@ -450,6 +503,9 @@ impl ViewerPane {
         };
 
         match (effective_mode(doc), doc.diff.as_ref()) {
+            (ViewMode::Preview, _) => {
+                self.render_markdown_preview(app, text);
+            }
             (ViewMode::SplitDiff, Some(diff)) => {
                 self.render_split_diff(app, &doc.rel_path, diff);
             }
@@ -458,6 +514,41 @@ impl ViewerPane {
             }
             _ => self.render_file_view(app, doc, text),
         }
+    }
+
+    /// Render a `.md` document with the native Markdown widget (headings, emphasis,
+    /// lists, tables, links, fenced code with syntax highlighting, task boxes).
+    fn render_markdown_preview(&self, app: &App, text: &str) {
+        if text.trim().is_empty() {
+            self.scroll_box.add(&build_centered_notice(
+                app,
+                "Empty Markdown file",
+                "Nothing to preview",
+                theme::MUTED,
+            ));
+            return;
+        }
+
+        let colors = MarkdownColors {
+            text: theme::FG,
+            heading: theme::ACCENT,
+            emphasis: theme::FG,
+            code: theme::GIT_MOD,
+            code_bg: theme::SURFACE,
+            link: theme::GIT_UNTRACKED,
+            quote: theme::MUTED,
+            marker: theme::ACCENT,
+            rule: theme::BORDER,
+        };
+        let markdown = Markdown::new(app).colors(colors).set_markdown(text);
+        let wrapper = View::new(app)
+            .column()
+            .width(Length::percent(100.0))
+            .padding_x(1)
+            .padding_y(1)
+            .shrink(0.0)
+            .child(&markdown);
+        self.scroll_box.add(&wrapper);
     }
 
     fn render_split_diff(&self, app: &App, rel_path: &str, diff: &DiffData) {
@@ -485,14 +576,8 @@ impl ViewerPane {
         for row in &diff.split_rows {
             let left_cell =
                 build_split_cell(app, rel_path, &row.left, left_hl.as_ref(), ln_width, false);
-            let right_cell = build_split_cell(
-                app,
-                rel_path,
-                &row.right,
-                right_hl.as_ref(),
-                ln_width,
-                true,
-            );
+            let right_cell =
+                build_split_cell(app, rel_path, &row.right, right_hl.as_ref(), ln_width, true);
             let row_view = View::new(app)
                 .row()
                 .width(Length::percent(100.0))
@@ -613,10 +698,7 @@ impl ViewerPane {
 
             let mut spans = vec![
                 Span::styled(gutter_char, Style::new().fg(gutter_color)),
-                Span::styled(
-                    format!("{line_no:>ln_width$} "),
-                    Style::new().fg(ln_color),
-                ),
+                Span::styled(format!("{line_no:>ln_width$} "), Style::new().fg(ln_color)),
             ];
 
             if let Some(hl_spans) = highlighted.as_ref().and_then(|hl| hl.line_spans(idx)) {
@@ -771,7 +853,9 @@ impl ViewerPane {
 }
 
 fn effective_mode(doc: &ViewerDocument) -> ViewMode {
-    if doc.diff.is_none() {
+    if doc.mode == ViewMode::Preview {
+        ViewMode::Preview
+    } else if doc.diff.is_none() {
         ViewMode::File
     } else {
         doc.mode
@@ -903,7 +987,10 @@ fn build_split_cell(
 
     if cell.kind == SplitCellKind::Empty {
         let gutter = format!(" {:>ln_width$} ", "░░");
-        spans.push(Span::styled(gutter, Style::new().fg(theme::DIM).bg(gutter_bg)));
+        spans.push(Span::styled(
+            gutter,
+            Style::new().fg(theme::DIM).bg(gutter_bg),
+        ));
         spans.push(Span::styled(
             "░".repeat(EMPTY_FILL_WIDTH),
             Style::new().fg(theme::DIM),
@@ -1029,7 +1116,9 @@ fn push_diff_segments(
     base_bg: Color,
     word_bg: Color,
 ) {
-    if let Some(styled) = hl.and_then(|doc| doc.apply_to_diff_segments(line_no, segments, base_bg, word_bg)) {
+    if let Some(styled) =
+        hl.and_then(|doc| doc.apply_to_diff_segments(line_no, segments, base_bg, word_bg))
+    {
         spans.extend(styled);
     } else if !segments.is_empty() {
         spans.extend(highlight::highlight_diff_segments(
@@ -1353,7 +1442,10 @@ mod tests {
         assert!(screen.contains("Modified"), "{screen}");
         assert!(screen.contains("let x = old;"), "{screen}");
         assert!(screen.contains("let x = new;"), "{screen}");
-        assert!(screen.contains("░░"), "expected empty spacer fill:\n{screen}");
+        assert!(
+            screen.contains("░░"),
+            "expected empty spacer fill:\n{screen}"
+        );
     }
 
     #[test]
@@ -1418,7 +1510,10 @@ mod tests {
         };
         pane.render(&app, Some(&large_doc), true);
         let large = app.text();
-        assert!(large.contains("File too large to preview (3.0 MB)"), "{large}");
+        assert!(
+            large.contains("File too large to preview (3.0 MB)"),
+            "{large}"
+        );
         assert!(large.contains("Files over 2 MB are skipped"), "{large}");
 
         let err_doc = ViewerDocument {
@@ -1481,6 +1576,63 @@ mod tests {
         assert_eq!(
             recorded.borrow().modes,
             vec![ViewMode::SplitDiff, ViewMode::UnifiedDiff, ViewMode::File]
+        );
+    }
+
+    #[test]
+    fn markdown_preview_renders_and_preview_pill_is_markdown_only() {
+        let app = TestApp::new(100, 28);
+        let (pane, recorded) = make_pane(&app);
+
+        let doc = ViewerDocument {
+            rel_path: "README.md".into(),
+            abs_path: PathBuf::from("/tmp/README.md"),
+            content: FileLoadResult::Text("# Hello\n\nSome **bold** body.\n".into()),
+            diff: None,
+            mode: ViewMode::Preview,
+            cursor_line: 1,
+            peek_hunk_id: None,
+        };
+        pane.render(&app, Some(&doc), true);
+        let screen = app.text();
+        assert!(
+            screen.contains("Preview"),
+            "preview pill missing:\n{screen}"
+        );
+        assert!(
+            screen.contains("Markdown preview"),
+            "preview sub-header missing:\n{screen}"
+        );
+        assert!(
+            screen.contains("Hello"),
+            "rendered heading missing:\n{screen}"
+        );
+        assert!(
+            !screen.contains("# Hello"),
+            "markdown markers should be concealed:\n{screen}"
+        );
+
+        // Clicking the pill requests Preview mode.
+        let cap = app.render();
+        let (x, y) = find_text_coords(&cap, "Preview").expect("preview pill present");
+        app.click(x, y);
+        assert_eq!(recorded.borrow().modes, vec![ViewMode::Preview]);
+
+        // The pill is hidden for non-Markdown documents.
+        let txt = ViewerDocument {
+            rel_path: "notes.txt".into(),
+            abs_path: PathBuf::from("/tmp/notes.txt"),
+            content: FileLoadResult::Text("hello\n".into()),
+            diff: None,
+            mode: ViewMode::File,
+            cursor_line: 1,
+            peek_hunk_id: None,
+        };
+        pane.render(&app, Some(&txt), true);
+        assert!(
+            !app.text().contains("Preview"),
+            "preview pill must not show for .txt files:\n{}",
+            app.text()
         );
     }
 

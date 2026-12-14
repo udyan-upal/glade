@@ -92,8 +92,11 @@ impl FileTreePane {
         git_statuses: &HashMap<String, char>,
         active: bool,
     ) {
-        self.container
-            .border_color(if active { theme::BORDER_ACTIVE } else { theme::BORDER });
+        self.container.border_color(if active {
+            theme::BORDER_ACTIVE
+        } else {
+            theme::BORDER
+        });
 
         let title_spans = if active {
             vec![
@@ -252,8 +255,10 @@ impl FileTreePane {
         if cursor < scroll_y {
             self.scroll.scroll_to(0.0, cursor as f64);
         } else if cursor >= scroll_y + viewport_h {
-            self.scroll
-                .scroll_to(0.0, cursor.saturating_add(1).saturating_sub(viewport_h) as f64);
+            self.scroll.scroll_to(
+                0.0,
+                cursor.saturating_add(1).saturating_sub(viewport_h) as f64,
+            );
         }
     }
 }

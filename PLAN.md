@@ -64,6 +64,8 @@ Visual reference: `prototype.html` (**Boxed** style · **Tokyo Night** theme).
   - Modified/added/untracked file → opens in **Split Diff** (or user's currently preferred diff mode: Split / Unified).
 
 ### Pane `[2]` — Viewer (File · Split Diff · Unified Diff)
+- **Default mode:** opening a modified/added/untracked file shows **Unified Diff**; `d` cycles `Unified → File → Split → Unified`.
+- **Markdown preview (`.md` only):** a `Preview` pill appears in the header for Markdown files; clicking it (or pressing `p`) renders the working-tree content with headings, emphasis, lists/task boxes, tables, links, and syntax-highlighted fenced code. Clicking again returns to the previous view.
 - Header displays active file path, line count or `+N -M` stat, and the **`[ File | Split | Unified ]`** switcher (toggled by clicking or pressing `d`).
 - **Split Diff (VS Code style):**
   - Left column: `Original (HEAD)` with red-tinted deletions and inline word-level diff highlights.
@@ -79,7 +81,14 @@ Visual reference: `prototype.html` (**Boxed** style · **Tokyo Night** theme).
 - **Guardrails:**
   - Binary detection (null-byte check in first 8 KB) and max preview size cap (`2 MB`) with a clear notice instead of freezing.
 
-### Pane `[3]` — Git Changes & Commit
+### Pane `[3]` — Changes, History & Commit
+- **Tab bar:** `Changes (N) | History` at the top of the pane; `g` toggles tabs (clicking either tab works too).
+- **History:**
+  - Newest-first commit list (up to 100) with short hash, subject, and relative date (date hides on narrow panes; the full author/date shows in the commit detail).
+  - Opening a commit (`Enter` / click) shows its metadata plus `N files changed` and the changed-file list (`git show -s` + `diff-tree --numstat/--name-status`).
+  - The commit's first changed file opens in Pane `[2]` as a **parent → commit** Split/Unified diff (`git show <parent>:<path>` vs `git show <commit>:<path>`); selecting another file updates the viewer.
+  - The viewer is pinned while showing a commit diff, so the 5s auto-refresh cannot replace it. `Esc` / `←` / `h` returns to the commit list.
+  - Re-selecting `History` or auto-refreshing keeps the selected commit by hash; new commits appear in the list automatically.
 - **Grouped list:** `STAGED`, `UNSTAGED`, `UNTRACKED` with status badges and `+N -M` diff stats.
 - Selecting any item opens its diff in Pane `[2]` and syncs selection in Pane `[1]`.
 - **Stage / Unstage:**
@@ -99,16 +108,18 @@ Visual reference: `prototype.html` (**Boxed** style · **Tokyo Night** theme).
 | Key | Scope | Action |
 | --- | --- | --- |
 | `Tab` / `Shift+Tab` or `1` `2` `3` | Global | Switch active pane |
-| `j` / `k` or `↓` / `↑` | Active pane | Move cursor (Files / Git) or scroll (Viewer) |
+| `j` / `k` or `↓` / `↑` | Active pane | Move cursor (Files / Changes / History) or scroll (Viewer) |
 | `Ctrl+d` / `Ctrl+u` or `PgDn` / `PgUp` | Active pane | Half-page / page scroll |
-| `Enter` | Files / Git / Viewer | Toggle folder, open file/diff, or peek hunk in File view |
-| `h` / `l` or `←` / `→` | Files | Collapse / expand folder |
+| `Enter` | Files / Changes / History / Viewer | Toggle folder, open file/diff, open commit or commit file, or peek hunk in File view |
+| `h` / `l` or `←` / `→` | Files / History | Collapse / expand folder, or leave a commit detail |
 | `d` | Global | Cycle viewer mode: `Split → Unified → File` |
-| `Space` | Git Changes | Stage / unstage selected file |
-| `a` / `u` | Git Changes | Stage all / unstage all |
+| `p` | Global (`.md` files) | Toggle rendered Markdown preview (`Preview` pill) |
+| `g` | Global (Git repo) | Toggle Pane `[3]` between `Changes` and `History` |
+| `Space` | Changes | Stage / unstage selected file |
+| `a` / `u` | Changes | Stage all / unstage all |
 | `c` | Global (Git repo) | Focus commit message box |
 | `Ctrl+Enter` | Commit box | Commit staged (or stage all & commit) |
-| `Esc` | Commit box / Peek | Exit commit input or close inline hunk peek |
+| `Esc` | Commit box / Peek / History | Exit commit input, close inline hunk peek, or return to the commit list |
 | `r` | Global | Refresh file tree and Git status |
 | `q` / `Ctrl+c` | Global (non-input) | Quit |
 
@@ -164,7 +175,7 @@ glade/
         ├── mod.rs           # Root 3-pane Boxed layout + status bar + key/mouse routing
         ├── file_tree.rs     # Pane [1]: Files tree renderer
         ├── viewer.rs        # Pane [2]: File + gutter peek, VS Code Split Diff, Unified Diff
-        └── git_changes.rs   # Pane [3]: Grouped changes list + docked Commit box
+        └── git_changes.rs   # Pane [3]: Changes/History tabs + docked Commit box
 ```
 
 ---
@@ -209,3 +220,9 @@ glade/
 - Wire `r` refresh preserving scroll/cursor positions where possible.
 - Test edge cases: clean repo, staged + unstaged + untracked mix, deleted files, empty commit message, failed commit (e.g. pre-commit hook), non-Git directory, binary/large files, narrow terminal resize (`100×28`).
 - Run `cargo install --path .` and verify `glade .` works globally from any directory.
+
+### Milestone 8 — History Tab
+- Add `git.rs` commit readers: `CommitSummary`, `CommitFile`, `CommitDetail`, `history(limit)`, `commit_detail(hash)`, and `show_blob(rev, path)`.
+- Add the `Changes (N) | History` tab bar to Pane `[3]` (`g` toggles), with a newest-first commit list and a commit detail view (`N files changed`, changed-file rows).
+- Open a commit's changed file as a parent-vs-commit diff in Pane `[2]`; pin the viewer so the 5s auto-refresh cannot replace it.
+- Reload History on external commits (`auto_refresh`) while preserving the selected commit by hash; keep tabs/labels readable on narrow terminals (`100×28`).

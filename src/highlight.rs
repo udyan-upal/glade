@@ -321,7 +321,10 @@ fn tokyo_ts_theme() -> &'static SyntaxTheme {
                 ],
                 fg(0x7dcfff),
             ),
-            (&["markup.strong", "markup.bold", "text.strong"], Style::new().bold()),
+            (
+                &["markup.strong", "markup.bold", "text.strong"],
+                Style::new().bold(),
+            ),
             (&["markup.italic", "text.emphasis"], Style::new().italic()),
         ] {
             for name in names {
@@ -377,7 +380,9 @@ fn syn_rgb(hex: u32) -> SynColor {
 
 fn scope_item(selector: &str, hex: u32, font_style: Option<FontStyle>) -> ThemeItem {
     ThemeItem {
-        scope: selector.parse::<ScopeSelectors>().expect("valid scope selector"),
+        scope: selector
+            .parse::<ScopeSelectors>()
+            .expect("valid scope selector"),
         style: StyleModifier {
             foreground: Some(syn_rgb(hex)),
             background: None,
@@ -460,11 +465,9 @@ fn find_syntect_syntax<'a>(ss: &'a SyntaxSet, rel_path: &str) -> Option<&'a Synt
     // Special dotfiles / well-known filenames
     let mapped_ext: Option<&str> = match lower_name.as_str() {
         "makefile" | "gnumakefile" => Some("Makefile"),
-        ".eslintrc" | ".prettierrc" | ".babelrc" | ".swcrc" | ".commitlintrc"
-        | ".lintstagedrc" | ".bowerrc" | ".jshintrc" => Some("json"),
-        ".bashrc" | ".zshrc" | ".bash_profile" | ".zprofile" | ".profile" | ".envrc" => {
-            Some("sh")
-        }
+        ".eslintrc" | ".prettierrc" | ".babelrc" | ".swcrc" | ".commitlintrc" | ".lintstagedrc"
+        | ".bowerrc" | ".jshintrc" => Some("json"),
+        ".bashrc" | ".zshrc" | ".bash_profile" | ".zprofile" | ".profile" | ".envrc" => Some("sh"),
         _ => None,
     };
 
@@ -572,11 +575,18 @@ fn detect_config_kind(rel_path: &str) -> Option<ConfigKind> {
     if name == ".env" || name.starts_with(".env.") || name == ".editorconfig" {
         return Some(ConfigKind::EnvOrIni);
     }
-    if name == ".gitignore" || name == ".dockerignore" || name == ".prettierignore" || name == ".eslintignore" {
+    if name == ".gitignore"
+        || name == ".dockerignore"
+        || name == ".prettierignore"
+        || name == ".eslintignore"
+    {
         return Some(ConfigKind::Ignore);
     }
 
-    let ext = path.extension().and_then(|s| s.to_str())?.to_ascii_lowercase();
+    let ext = path
+        .extension()
+        .and_then(|s| s.to_str())?
+        .to_ascii_lowercase();
     match ext.as_str() {
         "toml" => Some(ConfigKind::Toml),
         "hcl" | "tf" | "tfvars" => Some(ConfigKind::Hcl),
@@ -637,9 +647,7 @@ fn highlight_config(kind: ConfigKind, text: &str) -> Vec<Vec<StyledPiece>> {
                             style: c_fg,
                         });
                     }
-                    let split = trimmed
-                        .find(char::is_whitespace)
-                        .unwrap_or(trimmed.len());
+                    let split = trimmed.find(char::is_whitespace).unwrap_or(trimmed.len());
                     let instr = &trimmed[..split];
                     let rest = &trimmed[split..];
                     out.push(StyledPiece {
@@ -693,9 +701,7 @@ fn highlight_config(kind: ConfigKind, text: &str) -> Vec<Vec<StyledPiece>> {
                                 style: c_fg,
                             });
                         }
-                        let split = trimmed
-                            .find(char::is_whitespace)
-                            .unwrap_or(trimmed.len());
+                        let split = trimmed.find(char::is_whitespace).unwrap_or(trimmed.len());
                         out.push(StyledPiece {
                             text: trimmed[..split].to_owned(),
                             style: c_kw,
@@ -799,7 +805,9 @@ fn tokenize_value(
             }
             let token = &s[start..i];
             let style = if matches!(token, "true" | "false" | "null" | "none")
-                || token.chars().all(|c| c.is_ascii_digit() || c == '.' || c == '_')
+                || token
+                    .chars()
+                    .all(|c| c.is_ascii_digit() || c == '.' || c == '_')
                     && token.chars().any(|c| c.is_ascii_digit())
             {
                 c_num
@@ -837,7 +845,8 @@ mod tests {
         assert!(
             key_line
                 .iter()
-                .any(|s| s.content.contains("mcpServers") && s.style.fg == Some(Color::hex(0x7dcfff))),
+                .any(|s| s.content.contains("mcpServers")
+                    && s.style.fg == Some(Color::hex(0x7dcfff))),
             "expected JSON key highlighted in cyan: {key_line:?}"
         );
 
@@ -862,10 +871,16 @@ mod tests {
     fn highlights_yaml_toml_python_shell_hcl_and_rust() {
         let cases = [
             ("pnpm-workspace.yaml", "packages:\n  - \"apps/*\"\n"),
-            ("Cargo.toml", "[package]\nname = \"glade\"\nedition = \"2024\"\n"),
+            (
+                "Cargo.toml",
+                "[package]\nname = \"glade\"\nedition = \"2024\"\n",
+            ),
             ("script.py", "def hello(x):\n    return 42\n"),
             ("scripts/fetch.sh", "#!/usr/bin/env bash\necho \"hi\"\n"),
-            ("docker-bake.hcl", "target \"default\" {\n  dockerfile = \"Dockerfile\"\n}\n"),
+            (
+                "docker-bake.hcl",
+                "target \"default\" {\n  dockerfile = \"Dockerfile\"\n}\n",
+            ),
             ("src/main.rs", "fn main() {\n    let x = 1;\n}\n"),
             (".markdownlint-cli2.jsonc", "{\n  \"default\": true\n}\n"),
         ];
@@ -873,11 +888,10 @@ mod tests {
         for (path, code) in cases {
             let lines = highlight_lines(path, code)
                 .unwrap_or_else(|| panic!("expected syntax highlighting for {path}"));
-            let has_non_default_color = lines.iter().flatten().any(|s| {
-                s.style
-                    .fg
-                    .is_some_and(|fg| fg != theme::FG)
-            });
+            let has_non_default_color = lines
+                .iter()
+                .flatten()
+                .any(|s| s.style.fg.is_some_and(|fg| fg != theme::FG));
             assert!(
                 has_non_default_color,
                 "expected colored syntax tokens for {path}, got {lines:?}"

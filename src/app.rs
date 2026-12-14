@@ -2,9 +2,12 @@
 
 use crate::diff_model::{DiffData, FileLoadResult, build_diff, is_binary, load_file_preview};
 use crate::fs_tree::FileTree;
-use crate::git::GitRepo;
+use crate::git::{CommitDetail, CommitSummary, GitRepo};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+
+/// Maximum number of commits fetched for the History tab.
+pub const HISTORY_LIMIT: usize = 100;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FocusPane {
@@ -36,6 +39,34 @@ pub enum ViewMode {
     File,
     SplitDiff,
     UnifiedDiff,
+    /// Rendered Markdown preview (only for `.md` files).
+    Preview,
+}
+
+/// Which pane [3] tab is active: working-tree Changes or commit History.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum RightTab {
+    #[default]
+    Changes,
+    History,
+}
+
+/// Whether the History tab is showing the commit list or a commit's detail.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum HistoryView {
+    #[default]
+    Commits,
+    Detail,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct HistoryState {
+    pub commits: Vec<CommitSummary>,
+    pub cursor: usize,
+    pub view: HistoryView,
+    pub detail: Option<CommitDetail>,
+    pub detail_cursor: usize,
+    pub loaded: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -59,6 +90,12 @@ pub struct AppState {
     pub preferred_diff_mode: ViewMode,
     pub commit_focused: bool,
     pub toast: Option<String>,
+    pub right_tab: RightTab,
+    pub history: HistoryState,
+    /// When `true`, the viewer holds a commit diff and background refresh must not replace it.
+    pub viewer_pinned: bool,
+    /// Mode to return to when leaving the Markdown preview.
+    pub preview_return_mode: Option<ViewMode>,
 }
 
 impl AppState {
@@ -74,9 +111,13 @@ impl AppState {
             git,
             git_cursor: 0,
             viewer: None,
-            preferred_diff_mode: ViewMode::SplitDiff,
+            preferred_diff_mode: ViewMode::UnifiedDiff,
             commit_focused: false,
             toast: None,
+            right_tab: RightTab::Changes,
+            history: HistoryState::default(),
+            viewer_pinned: false,
+            preview_return_mode: None,
         };
         state.open_initial_document();
         state
@@ -115,7 +156,10 @@ impl AppState {
         let prefix_slash = format!("{prefix_str}/");
         git.status_by_path
             .iter()
-            .filter_map(|(k, &v)| k.strip_prefix(&prefix_slash).map(|rest| (rest.to_string(), v)))
+            .filter_map(|(k, &v)| {
+                k.strip_prefix(&prefix_slash)
+                    .map(|rest| (rest.to_string(), v))
+            })
             .collect()
     }
 
@@ -175,18 +219,227 @@ impl AppState {
         self.git_cursor = next;
     }
 
-    /// Explicitly switch viewer mode. Shows a toast if diff modes are requested on a clean file.
+    /// Switch pane [3] to `tab`. Selecting History lazily loads commits.
+    pub fn set_right_tab(&mut self, tab: RightTab) {
+        self.right_tab = tab;
+        if tab == RightTab::History {
+            // Re-fetch on every activation so commits made while another tab was
+            // active (or in another terminal) show up immediately.
+            if self.history.loaded {
+                self.reload_history();
+            } else {
+                self.ensure_history_loaded();
+            }
+        }
+    }
+
+    /// Flip pane [3] between Changes and History.
+    pub fn toggle_right_tab(&mut self) {
+        let next = match self.right_tab {
+            RightTab::Changes => RightTab::History,
+            RightTab::History => RightTab::Changes,
+        };
+        self.set_right_tab(next);
+    }
+
+    /// Load up to `HISTORY_LIMIT` commits once. Safe when no Git repo is available.
+    pub fn ensure_history_loaded(&mut self) {
+        if self.history.loaded {
+            return;
+        }
+        let commits = self
+            .git
+            .as_ref()
+            .map(|git| git.history(HISTORY_LIMIT))
+            .unwrap_or_default();
+        self.history.commits = commits;
+        self.history.cursor = self
+            .history
+            .cursor
+            .min(self.history.commits.len().saturating_sub(1));
+        self.history.loaded = true;
+    }
+
+    /// Move the History cursor by `delta`: commits list in `Commits` view, file list in `Detail`.
+    pub fn move_history_cursor(&mut self, delta: isize) {
+        match self.history.view {
+            HistoryView::Commits => {
+                let len = self.history.commits.len();
+                self.history.cursor = move_index(self.history.cursor, delta, len);
+            }
+            HistoryView::Detail => {
+                let len = self
+                    .history
+                    .detail
+                    .as_ref()
+                    .map(|detail| detail.files.len())
+                    .unwrap_or(0);
+                self.history.detail_cursor = move_index(self.history.detail_cursor, delta, len);
+            }
+        }
+    }
+
+    /// Open the commit at `idx` in the History list and show its first changed file in the viewer.
+    pub fn open_history_commit(&mut self, idx: usize) -> bool {
+        if self.history.commits.is_empty() {
+            return false;
+        }
+        let idx = idx.min(self.history.commits.len() - 1);
+        let summary = self.history.commits[idx].clone();
+        self.history.cursor = idx;
+
+        let detail = self
+            .git
+            .as_ref()
+            .and_then(|git| git.commit_detail(&summary.hash));
+        let Some(detail) = detail else {
+            self.toast = Some(format!("failed to load commit {}", summary.short_hash));
+            return false;
+        };
+
+        let short = detail.summary.short_hash.clone();
+        let has_files = !detail.files.is_empty();
+        self.history.detail = Some(detail);
+        self.history.detail_cursor = 0;
+        self.history.view = HistoryView::Detail;
+
+        if has_files {
+            self.open_history_file(0);
+        } else {
+            self.toast = Some(format!("{short} has no changed files"));
+        }
+        true
+    }
+
+    /// Show the file at `idx` from the open commit detail as a parent -> commit diff.
+    pub fn open_history_file(&mut self, idx: usize) -> bool {
+        let Some(detail) = self.history.detail.as_ref() else {
+            return false;
+        };
+        if detail.files.is_empty() {
+            return false;
+        }
+        let idx = idx.min(detail.files.len() - 1);
+        self.history.detail_cursor = idx;
+
+        let file = detail.files[idx].clone();
+        let commit_hash = detail.summary.hash.clone();
+        let commit_short = detail.summary.short_hash.clone();
+        let parent = detail.parent.clone();
+        let parent_short = parent
+            .as_deref()
+            .map(|hash| hash.chars().take(7).collect::<String>())
+            .unwrap_or_else(|| "root".to_string());
+
+        let Some(git) = self.git.as_ref() else {
+            return false;
+        };
+        let old_text = parent
+            .as_deref()
+            .and_then(|rev| git.show_blob(rev, &file.path))
+            .unwrap_or_default();
+        let new_text = git.show_blob(&commit_hash, &file.path).unwrap_or_default();
+        let abs_path = git.workdir.join(&file.path);
+
+        if is_binary(old_text.as_bytes()) || is_binary(new_text.as_bytes()) {
+            self.viewer = Some(ViewerDocument {
+                rel_path: file.path.clone(),
+                abs_path,
+                content: FileLoadResult::Binary { size: 0 },
+                diff: None,
+                mode: ViewMode::File,
+                cursor_line: 1,
+                peek_hunk_id: None,
+            });
+            self.viewer_pinned = true;
+            self.toast = Some(format!("{} is binary", file.path));
+            return true;
+        }
+
+        let diff = build_diff(
+            &old_text,
+            &new_text,
+            format!("{} ({})", file.path, parent_short),
+            format!("{} ({})", file.path, commit_short),
+        );
+        let mode = match self.preferred_diff_mode {
+            ViewMode::SplitDiff => ViewMode::SplitDiff,
+            ViewMode::UnifiedDiff => ViewMode::UnifiedDiff,
+            ViewMode::File | ViewMode::Preview => ViewMode::SplitDiff,
+        };
+
+        self.viewer = Some(ViewerDocument {
+            rel_path: file.path.clone(),
+            abs_path,
+            content: FileLoadResult::Text(new_text),
+            diff: Some(diff),
+            mode,
+            cursor_line: 1,
+            peek_hunk_id: None,
+        });
+        self.viewer_pinned = true;
+        true
+    }
+
+    /// Leave a commit detail and return to the commit list.
+    pub fn history_back(&mut self) {
+        if self.history.view == HistoryView::Detail {
+            self.history.view = HistoryView::Commits;
+            self.history.detail = None;
+            self.history.detail_cursor = 0;
+        }
+    }
+
+    /// Explicitly switch viewer mode. Shows a toast if a mode is unavailable for the file.
     pub fn set_view_mode(&mut self, mode: ViewMode) {
-        let Some(doc) = &mut self.viewer else {
+        let Some(doc) = self.viewer.as_ref() else {
             self.toast = Some("No file selected".to_string());
             return;
         };
-        if matches!(mode, ViewMode::SplitDiff | ViewMode::UnifiedDiff) && doc.diff.is_none() {
+        let is_markdown = is_markdown_path(&doc.rel_path);
+        let has_text = matches!(doc.content, FileLoadResult::Text(_));
+        let has_diff = doc.diff.is_some();
+        let current_mode = doc.mode;
+
+        if mode == ViewMode::Preview {
+            if !is_markdown || !has_text {
+                self.toast = Some("Preview is only available for Markdown files".to_string());
+                return;
+            }
+            if current_mode == ViewMode::Preview {
+                // Clicking the eye again (or pressing p) returns to the previous view.
+                let restore = self.preview_return_mode.take().unwrap_or(ViewMode::File);
+                let restore = if matches!(restore, ViewMode::SplitDiff | ViewMode::UnifiedDiff)
+                    && !has_diff
+                {
+                    ViewMode::File
+                } else {
+                    restore
+                };
+                if let Some(doc) = self.viewer.as_mut() {
+                    doc.mode = restore;
+                    doc.peek_hunk_id = None;
+                }
+                return;
+            }
+            self.preview_return_mode = Some(current_mode);
+            if let Some(doc) = self.viewer.as_mut() {
+                doc.mode = ViewMode::Preview;
+                doc.peek_hunk_id = None;
+            }
+            return;
+        }
+
+        if matches!(mode, ViewMode::SplitDiff | ViewMode::UnifiedDiff) && !has_diff {
             self.toast = Some("No uncommitted changes for this file".to_string());
             return;
         }
-        doc.mode = mode;
-        doc.peek_hunk_id = None;
+
+        self.preview_return_mode = None;
+        if let Some(doc) = self.viewer.as_mut() {
+            doc.mode = mode;
+            doc.peek_hunk_id = None;
+        }
         if matches!(mode, ViewMode::SplitDiff | ViewMode::UnifiedDiff) {
             self.preferred_diff_mode = mode;
         }
@@ -198,6 +451,15 @@ impl AppState {
             self.toast = Some("No file selected".to_string());
             return;
         };
+        if doc.mode == ViewMode::Preview {
+            let next = if doc.diff.is_some() {
+                ViewMode::SplitDiff
+            } else {
+                ViewMode::File
+            };
+            self.set_view_mode(next);
+            return;
+        }
         if doc.diff.is_none() {
             self.toast = Some("No uncommitted changes for this file".to_string());
             return;
@@ -206,6 +468,7 @@ impl AppState {
             ViewMode::SplitDiff => ViewMode::UnifiedDiff,
             ViewMode::UnifiedDiff => ViewMode::File,
             ViewMode::File => ViewMode::SplitDiff,
+            ViewMode::Preview => ViewMode::File,
         };
         self.set_view_mode(next);
     }
@@ -252,7 +515,12 @@ impl AppState {
 
     /// Stage or unstage the currently selected entry in Pane [3].
     pub fn toggle_stage_selected(&mut self) {
-        let Some(entry) = self.git.as_ref().and_then(|g| g.changes.get(self.git_cursor)).cloned() else {
+        let Some(entry) = self
+            .git
+            .as_ref()
+            .and_then(|g| g.changes.get(self.git_cursor))
+            .cloned()
+        else {
             return;
         };
         self.set_staged_path(&entry.path, !entry.staged);
@@ -275,7 +543,11 @@ impl AppState {
             let Some(git) = &self.git else {
                 return;
             };
-            if stage { git.stage(path) } else { git.unstage(path) }
+            if stage {
+                git.stage(path)
+            } else {
+                git.unstage(path)
+            }
         };
         match result {
             Ok(()) => {
@@ -341,6 +613,7 @@ impl AppState {
         match commit_res {
             Ok(info) => {
                 let msg = format!("committed {} {}", info.hash, info.subject);
+                self.history.loaded = false;
                 self.refresh_all();
                 self.toast = Some(msg.clone());
                 Ok(msg)
@@ -356,6 +629,10 @@ impl AppState {
     pub fn refresh_all(&mut self) {
         self.tree.refresh();
         self.refresh_git_and_viewer();
+        self.history.loaded = false;
+        if self.right_tab == RightTab::History {
+            self.reload_history();
+        }
         self.toast = Some("refreshed".to_string());
     }
 
@@ -366,6 +643,7 @@ impl AppState {
         let prev_rows = self.tree.visible_rows(&prev_statuses);
         let prev_tree_cursor = self.tree.cursor;
         let prev_git_cursor = self.git_cursor;
+        let prev_head = self.current_head();
         let prev_git = self.git.as_ref().map(|g| {
             (
                 g.workdir.clone(),
@@ -375,9 +653,18 @@ impl AppState {
             )
         });
         let prev_viewer = self.viewer.clone();
+        let prev_history_hashes = self.history_hashes();
 
         self.tree.refresh();
         self.refresh_git_and_viewer();
+
+        // An external commit moved HEAD: keep the open History list in sync.
+        if prev_head != self.current_head()
+            && self.right_tab == RightTab::History
+            && self.history.loaded
+        {
+            self.reload_history();
+        }
 
         let next_statuses = self.git_statuses_for_tree();
         let next_rows = self.tree.visible_rows(&next_statuses);
@@ -395,6 +682,23 @@ impl AppState {
             || prev_git_cursor != self.git_cursor
             || prev_git != next_git
             || prev_viewer != self.viewer
+            || prev_history_hashes != self.history_hashes()
+    }
+
+    /// Short hash of the current HEAD, if the directory is a Git repo with a commit.
+    fn current_head(&self) -> Option<String> {
+        self.git
+            .as_ref()
+            .and_then(|git| git.last_commit.as_ref().map(|commit| commit.hash.clone()))
+    }
+
+    /// Commit hashes currently rendered by the History tab (for change detection).
+    fn history_hashes(&self) -> Vec<String> {
+        self.history
+            .commits
+            .iter()
+            .map(|commit| commit.hash.clone())
+            .collect()
     }
 
     fn refresh_git_and_viewer(&mut self) {
@@ -418,6 +722,10 @@ impl AppState {
     }
 
     fn reload_viewer(&mut self) {
+        // A pinned viewer shows a commit diff; background refresh must not replace it.
+        if self.viewer_pinned {
+            return;
+        }
         let Some(existing) = self.viewer.clone() else {
             return;
         };
@@ -439,6 +747,72 @@ impl AppState {
         );
     }
 
+    /// Reload the History tab, preserving the selected commit by hash and the open detail.
+    fn reload_history(&mut self) {
+        let prev_cursor = self.history.cursor;
+        let in_detail = self.history.view == HistoryView::Detail;
+        let selected_hash = if in_detail {
+            self.history
+                .detail
+                .as_ref()
+                .map(|detail| detail.summary.hash.clone())
+                .or_else(|| {
+                    self.history
+                        .commits
+                        .get(prev_cursor)
+                        .map(|c| c.hash.clone())
+                })
+        } else {
+            self.history
+                .commits
+                .get(prev_cursor)
+                .map(|c| c.hash.clone())
+        };
+
+        let commits = self
+            .git
+            .as_ref()
+            .map(|git| git.history(HISTORY_LIMIT))
+            .unwrap_or_default();
+        self.history.commits = commits;
+        self.history.loaded = true;
+
+        let fallback = prev_cursor.min(self.history.commits.len().saturating_sub(1));
+        self.history.cursor = selected_hash
+            .as_deref()
+            .and_then(|hash| self.history.commits.iter().position(|c| c.hash == hash))
+            .unwrap_or(fallback);
+
+        if !in_detail {
+            return;
+        }
+
+        // Re-fetch the detail in place without touching the viewer.
+        let hash = self
+            .history
+            .commits
+            .get(self.history.cursor)
+            .map(|c| c.hash.clone());
+        let detail = hash
+            .as_deref()
+            .and_then(|hash| self.git.as_ref().and_then(|git| git.commit_detail(hash)));
+
+        match detail {
+            Some(detail) => {
+                self.history.detail_cursor = self
+                    .history
+                    .detail_cursor
+                    .min(detail.files.len().saturating_sub(1));
+                self.history.detail = Some(detail);
+            }
+            None => {
+                self.history.view = HistoryView::Commits;
+                self.history.detail = None;
+                self.history.detail_cursor = 0;
+            }
+        }
+    }
+
     fn open_document(
         &mut self,
         rel_path: String,
@@ -447,6 +821,11 @@ impl AppState {
         force_diff: bool,
         preserve: Option<(ViewMode, usize, Option<usize>)>,
     ) {
+        // Any normal file/change open releases a commit-diff pin.
+        self.viewer_pinned = false;
+        if preserve.is_none() {
+            self.preview_return_mode = None;
+        }
         let status = repo_rel
             .as_deref()
             .and_then(|rel| self.git.as_ref().and_then(|g| g.status_for(rel)));
@@ -487,12 +866,17 @@ impl AppState {
 
         let effective_diff_mode = match self.preferred_diff_mode {
             ViewMode::SplitDiff | ViewMode::UnifiedDiff => self.preferred_diff_mode,
-            ViewMode::File => ViewMode::SplitDiff,
+            ViewMode::File | ViewMode::Preview => ViewMode::SplitDiff,
         };
 
         let (mode, cursor_line, peek_hunk_id) = match preserve {
             Some((prev_mode, prev_line, prev_peek)) => {
-                let next_mode = if diff.is_some() {
+                let next_mode = if prev_mode == ViewMode::Preview
+                    && is_markdown_path(&rel_path)
+                    && matches!(content, FileLoadResult::Text(_))
+                {
+                    ViewMode::Preview
+                } else if diff.is_some() {
                     prev_mode
                 } else {
                     ViewMode::File
@@ -530,6 +914,11 @@ impl AppState {
     }
 }
 
+/// Whether a repository-relative path is a Markdown document (`.md`).
+pub fn is_markdown_path(path: &str) -> bool {
+    path.to_ascii_lowercase().ends_with(".md")
+}
+
 fn abs_to_rel(base: &Path, abs: &Path) -> Option<String> {
     let rel = abs.strip_prefix(base).ok()?;
     let s = path_to_slash(rel);
@@ -544,6 +933,19 @@ fn path_to_slash(path: &Path) -> String {
         })
         .collect::<Vec<_>>()
         .join("/")
+}
+
+/// Move `cursor` by `delta` inside a list of `len` items, clamped to the valid range.
+fn move_index(cursor: usize, delta: isize, len: usize) -> usize {
+    if len == 0 {
+        return 0;
+    }
+    let max = len - 1;
+    if delta >= 0 {
+        cursor.saturating_add(delta as usize).min(max)
+    } else {
+        cursor.saturating_sub(delta.unsigned_abs())
+    }
 }
 
 #[cfg(test)]
@@ -612,10 +1014,21 @@ mod tests {
 
         state.cycle_view_mode();
         assert_eq!(state.viewer.as_ref().unwrap().mode, ViewMode::File);
-        assert!(state.toast.as_deref().unwrap_or("").contains("No uncommitted"));
+        assert!(
+            state
+                .toast
+                .as_deref()
+                .unwrap_or("")
+                .contains("No uncommitted")
+        );
 
         // With diff present, cycling goes Split -> Unified -> File -> Split.
-        let diff = build_diff("fn main() {}\n", "fn main() { println!(\"hi\"); }\n", "HEAD", "Working");
+        let diff = build_diff(
+            "fn main() {}\n",
+            "fn main() { println!(\"hi\"); }\n",
+            "HEAD",
+            "Working",
+        );
         if let Some(doc) = state.viewer.as_mut() {
             doc.diff = Some(diff);
             doc.mode = ViewMode::SplitDiff;
@@ -633,6 +1046,41 @@ mod tests {
         assert_eq!(state.viewer.as_ref().unwrap().peek_hunk_id, Some(0));
         state.toggle_peek_hunk(Some(0));
         assert_eq!(state.viewer.as_ref().unwrap().peek_hunk_id, None);
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn markdown_preview_toggles_from_diff_and_is_markdown_only() {
+        let dir = temp_dir("markdown_preview_state");
+        run_git(&dir, &["init", "-b", "main"]);
+        run_git(&dir, &["config", "user.name", "Test User"]);
+        run_git(&dir, &["config", "user.email", "test@example.com"]);
+        fs::write(dir.join("README.md"), "# Title\n\nold body\n").unwrap();
+        fs::write(dir.join("notes.txt"), "hello\n").unwrap();
+        run_git(&dir, &["add", "-A"]);
+        run_git(&dir, &["commit", "-m", "seed"]);
+        fs::write(dir.join("README.md"), "# Title\n\nnew body\n").unwrap();
+
+        let mut state = AppState::load(dir.clone());
+        let doc = state.viewer.as_ref().expect("auto-opened README.md");
+        assert_eq!(doc.rel_path, "README.md");
+        assert_eq!(doc.mode, ViewMode::UnifiedDiff);
+
+        // Preview opens rendered Markdown and returns to the mode it came from.
+        state.set_view_mode(ViewMode::Preview);
+        assert_eq!(state.viewer.as_ref().unwrap().mode, ViewMode::Preview);
+        state.set_view_mode(ViewMode::Preview);
+        assert_eq!(state.viewer.as_ref().unwrap().mode, ViewMode::UnifiedDiff);
+
+        // Non-markdown files reject preview.
+        let statuses = state.git_statuses_for_tree();
+        assert!(state.tree.select_rel_path("notes.txt", &statuses));
+        state.open_selected_tree_item(false);
+        assert_eq!(state.viewer.as_ref().unwrap().mode, ViewMode::File);
+        state.set_view_mode(ViewMode::Preview);
+        assert_eq!(state.viewer.as_ref().unwrap().mode, ViewMode::File);
+        assert!(state.toast.as_deref().unwrap_or("").contains("Markdown"));
 
         let _ = fs::remove_dir_all(&dir);
     }
@@ -670,7 +1118,7 @@ mod tests {
         assert!(state.git.is_some());
         let doc = state.viewer.as_ref().expect("auto-opened changed file");
         assert_eq!(doc.rel_path, "mod.txt");
-        assert_eq!(doc.mode, ViewMode::SplitDiff);
+        assert_eq!(doc.mode, ViewMode::UnifiedDiff);
         assert!(doc.diff.is_some());
 
         // Opening a clean file from tree switches to File mode.
@@ -742,8 +1190,18 @@ mod tests {
         // Pressing Space stages the unstaged entry instead of unstaging idx 0.
         state.toggle_stage_selected();
         let git_after = state.git.as_ref().unwrap();
-        assert!(git_after.changes.iter().any(|c| c.path == "a.txt" && c.staged));
-        assert!(!git_after.changes.iter().any(|c| c.path == "a.txt" && !c.staged));
+        assert!(
+            git_after
+                .changes
+                .iter()
+                .any(|c| c.path == "a.txt" && c.staged)
+        );
+        assert!(
+            !git_after
+                .changes
+                .iter()
+                .any(|c| c.path == "a.txt" && !c.staged)
+        );
 
         // Now keep a.txt open in viewer, move git_cursor to b.txt, and stage b.txt:
         // git_cursor must stay on b.txt rather than snapping back to a.txt.
@@ -761,6 +1219,218 @@ mod tests {
         let cur = &state.git.as_ref().unwrap().changes[state.git_cursor];
         assert_eq!(cur.path, "b.txt");
         assert!(cur.staged);
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// Build a repo with two commits and one uncommitted working-tree change.
+    fn seeded_history_repo(name: &str) -> PathBuf {
+        let dir = temp_dir(name);
+        run_git(&dir, &["init", "-b", "main"]);
+        run_git(&dir, &["config", "user.name", "Test User"]);
+        run_git(&dir, &["config", "user.email", "test@example.com"]);
+
+        fs::write(dir.join("mod.txt"), "line 1\nline 2\nline 3\n").unwrap();
+        run_git(&dir, &["add", "-A"]);
+        run_git(&dir, &["commit", "-m", "initial commit"]);
+
+        fs::write(
+            dir.join("mod.txt"),
+            "line 1\nline two changed\nline 3\nnew line\n",
+        )
+        .unwrap();
+        run_git(&dir, &["add", "-A"]);
+        run_git(&dir, &["commit", "-m", "second commit"]);
+
+        // Leave one uncommitted change so Pane [3] has working-tree entries too.
+        fs::write(
+            dir.join("mod.txt"),
+            "line 1\nline two changed\nline 3\nnew line\nworking\n",
+        )
+        .unwrap();
+        dir
+    }
+
+    #[test]
+    fn history_tab_loads_commits_newest_first_and_toggles_back() {
+        let dir = seeded_history_repo("history_load");
+        let mut state = AppState::load(dir.clone());
+        assert_eq!(state.right_tab, RightTab::Changes);
+        assert!(!state.history.loaded);
+
+        state.set_right_tab(RightTab::History);
+        assert_eq!(state.right_tab, RightTab::History);
+        assert!(state.history.loaded);
+        assert_eq!(state.history.commits.len(), 2);
+        assert_eq!(state.history.commits[0].subject, "second commit");
+        assert_eq!(state.history.commits[1].subject, "initial commit");
+        assert_eq!(state.history.view, HistoryView::Commits);
+
+        state.toggle_right_tab();
+        assert_eq!(state.right_tab, RightTab::Changes);
+        // Switching back to Changes does not clear loaded commits.
+        assert_eq!(state.history.commits.len(), 2);
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn opening_history_commit_shows_commit_diff_and_pins_viewer() {
+        let dir = seeded_history_repo("history_commit");
+        let mut state = AppState::load(dir.clone());
+        state.set_right_tab(RightTab::History);
+
+        assert!(state.open_history_commit(0));
+        assert_eq!(state.history.view, HistoryView::Detail);
+        assert_eq!(state.history.cursor, 0);
+        assert_eq!(state.history.detail_cursor, 0);
+
+        let detail = state.history.detail.as_ref().expect("commit detail");
+        assert_eq!(detail.files.len(), 1);
+        let parent = detail.parent.clone().expect("second commit has a parent");
+        let parent_short: String = parent.chars().take(7).collect();
+        let commit_short = detail.summary.short_hash.clone();
+
+        let doc = state.viewer.as_ref().expect("viewer shows commit diff");
+        let diff = doc.diff.as_ref().expect("commit diff");
+        assert!(diff.left_label.contains(&parent_short));
+        assert!(diff.right_label.contains(&commit_short));
+        assert!(diff.additions > 0);
+        assert!(diff.deletions > 0);
+        assert_ne!(doc.mode, ViewMode::File);
+        assert!(state.viewer_pinned);
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn history_back_returns_to_commit_list_and_drops_detail() {
+        let dir = seeded_history_repo("history_back");
+        let mut state = AppState::load(dir.clone());
+        state.set_right_tab(RightTab::History);
+        assert!(state.open_history_commit(0));
+        assert!(state.history.detail.is_some());
+
+        state.history_back();
+        assert_eq!(state.history.view, HistoryView::Commits);
+        assert!(state.history.detail.is_none());
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn opening_normal_change_after_history_unpins_viewer() {
+        let dir = seeded_history_repo("history_unpin");
+        let mut state = AppState::load(dir.clone());
+        state.set_right_tab(RightTab::History);
+        assert!(state.open_history_commit(0));
+        assert!(state.viewer_pinned);
+
+        state.set_right_tab(RightTab::Changes);
+        state.open_git_change(0);
+        assert!(!state.viewer_pinned);
+
+        // Tree opens unpin too.
+        assert!(state.open_history_commit(0));
+        assert!(state.viewer_pinned);
+        let statuses = state.git_statuses_for_tree();
+        assert!(state.tree.select_rel_path("mod.txt", &statuses));
+        state.open_selected_tree_item(false);
+        assert!(!state.viewer_pinned);
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn auto_refresh_reloads_loaded_history_after_external_commit() {
+        let dir = temp_dir("history_auto_refresh");
+        run_git(&dir, &["init", "-b", "main"]);
+        run_git(&dir, &["config", "user.name", "Test User"]);
+        run_git(&dir, &["config", "user.email", "test@example.com"]);
+
+        fs::write(dir.join("mod.txt"), "one\n").unwrap();
+        run_git(&dir, &["add", "-A"]);
+        run_git(&dir, &["commit", "-m", "initial commit"]);
+
+        let mut state = AppState::load(dir.clone());
+        state.set_right_tab(RightTab::History);
+        assert_eq!(state.history.commits.len(), 1);
+        let initial_hash = state.history.commits[0].hash.clone();
+
+        // Commit outside the app (simulating another terminal / editor).
+        fs::write(dir.join("mod.txt"), "one\ntwo\n").unwrap();
+        run_git(&dir, &["add", "-A"]);
+        run_git(&dir, &["commit", "-m", "external commit"]);
+
+        assert!(
+            state.auto_refresh(),
+            "auto_refresh should report the new HEAD / history"
+        );
+        assert_eq!(state.history.commits.len(), 2);
+        assert_eq!(state.history.commits[0].subject, "external commit");
+        assert_eq!(state.history.commits[1].hash, initial_hash);
+        assert_eq!(
+            state.history.cursor, 1,
+            "reload_history should keep the previously selected commit by hash"
+        );
+
+        // A quiet poll with no changes must not claim a redraw.
+        assert!(!state.auto_refresh());
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn revisiting_history_reloads_commits_made_while_another_tab_was_active() {
+        let dir = temp_dir("history_revisit");
+        run_git(&dir, &["init", "-b", "main"]);
+        run_git(&dir, &["config", "user.name", "Test User"]);
+        run_git(&dir, &["config", "user.email", "test@example.com"]);
+
+        fs::write(dir.join("mod.txt"), "one\n").unwrap();
+        run_git(&dir, &["add", "-A"]);
+        run_git(&dir, &["commit", "-m", "initial commit"]);
+
+        let mut state = AppState::load(dir.clone());
+        state.set_right_tab(RightTab::History);
+        assert_eq!(state.history.commits.len(), 1);
+
+        // Leave History; an external commit lands and auto-refresh runs.
+        state.set_right_tab(RightTab::Changes);
+        fs::write(dir.join("mod.txt"), "one\ntwo\n").unwrap();
+        run_git(&dir, &["add", "-A"]);
+        run_git(&dir, &["commit", "-m", "external while away"]);
+        state.auto_refresh();
+
+        // The inactive History list stays lazy, but re-entering the tab refreshes it.
+        assert_eq!(state.history.commits.len(), 1);
+        state.set_right_tab(RightTab::History);
+        assert_eq!(state.history.commits.len(), 2);
+        assert_eq!(state.history.commits[0].subject, "external while away");
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn history_tab_on_non_git_directory_is_empty_and_safe() {
+        let dir = temp_dir("history_non_git");
+        fs::write(dir.join("a.txt"), "hello\n").unwrap();
+
+        let mut state = AppState::load(dir.clone());
+        assert!(state.git.is_none());
+        state.set_right_tab(RightTab::History);
+        assert_eq!(state.right_tab, RightTab::History);
+        assert!(state.history.loaded);
+        assert!(state.history.commits.is_empty());
+        assert!(!state.open_history_commit(0));
+        assert!(!state.open_history_file(0));
+
+        state.move_history_cursor(3);
+        assert_eq!(state.history.cursor, 0);
+        state.move_history_cursor(-3);
+        assert_eq!(state.history.cursor, 0);
+        state.history_back();
+        assert_eq!(state.history.view, HistoryView::Commits);
 
         let _ = fs::remove_dir_all(&dir);
     }
