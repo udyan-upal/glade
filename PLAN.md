@@ -1,14 +1,14 @@
-# `repoview` — V1 Implementation Plan
+# `glade` — V1 Implementation Plan
 
 A fast, focused terminal UI for browsing any directory or Git repository, inspecting files and VS Code-style diffs, staging changes, and committing directly from the terminal.
 
 ```sh
-repoview .          # open current directory
-repoview /path/dir  # open a specific directory
-repoview            # defaults to current directory
+glade .          # open current directory
+glade /path/dir  # open a specific directory
+glade            # defaults to current directory
 ```
 
-Visual reference: [prototype.html](file:///Users/upal/Desktop/personal/repoview/prototype.html) (**Boxed** style · **Tokyo Night** theme).
+Visual reference: `prototype.html` (**Boxed** style · **Tokyo Night** theme).
 
 ---
 
@@ -48,7 +48,7 @@ Visual reference: [prototype.html](file:///Users/upal/Desktop/personal/repoview/
 │ PLAN.md                 M ││                         │                        ││ [  ✓ Commit (1 staged)   ]  │
 │ notes.txt               ? ││                         │                        ││ ● 4e8a1b2 init: scaffold... │
 ╰───────────────────────────╯╰──────────────────────────────────────────────────╯╰─────────────────────────────╯
- repoview  ~/Desktop/personal/repoview  main          [Tab] pane [j/k] move [d] diff/file [Space] stage [c] commit [q] quit
+ glade  ~/path/to/repo  main             [Tab] pane [j/k] move [d] diff/file [Space] stage [c] commit [q] quit
 ```
 
 ---
@@ -137,14 +137,14 @@ Visual reference: [prototype.html](file:///Users/upal/Desktop/personal/repoview/
   - Stage / unstage: `git add -- <file>`, `git restore --staged -- <file>`, `git add -A`, `git reset`
   - Commit & latest log: `git commit -m <msg>`, `git log -1 --format="%h %s"`
 - **Diff Computation (for Split Diff + Word Highlights):** `similar` crate (pure Rust, tiny, fast Myers diff for side-by-side alignment and inline word-level change spans).
-- **CLI Args:** Minimal `std::env::args` (`repoview [PATH]`, `-h`/`--help`, `-V`/`--version`).
+- **CLI Args:** Minimal `std::env::args` (`glade [PATH]`, `-h`/`--help`, `-V`/`--version`).
 
 ---
 
 ## 4. Project Structure
 
 ```text
-repoview/
+glade/
 ├── .cargo/
 │   └── config.toml          # OPENTUI_LIB_DIR = vendor/opentui-native
 ├── scripts/
@@ -175,11 +175,11 @@ repoview/
 - Initialize Cargo project (`cargo init`) and `.gitignore` (`target/`, `vendor/`).
 - Add `scripts/fetch-opentui.sh` to fetch the matching `opentui-native` archive for macOS/Linux.
 - Configure `Cargo.toml` (pinned `opentui` tag + `similar`) and `.cargo/config.toml`.
-- Verify `repoview .` launches cleanly in OpenTUI with Tokyo Night background and exits on `q` / `Ctrl+c`.
+- Verify `glade .` launches cleanly in OpenTUI with Tokyo Night background and exits on `q` / `Ctrl+c`.
 
 ### Milestone 2 — Boxed 3-Pane Shell & Status Bar
 - Implement `theme.rs` with Tokyo Night colors and rounded boxed pane borders.
-- Build root layout (`20% | 59% | 21%`) + 1-row bottom status bar (`repoview` badge, path, branch, key hints, toast slot).
+- Build root layout (`20% | 59% | 21%`) + 1-row bottom status bar (`glade` badge, path, branch, key hints, toast slot).
 - Wire focus switching (`Tab`, `Shift+Tab`, `1`/`2`/`3`, mouse click) with active border/title highlighting.
 
 ### Milestone 3 — Pane `[1]`: Lazy File Tree
@@ -208,4 +208,4 @@ repoview/
 ### Milestone 7 — Polish & Local Install
 - Wire `r` refresh preserving scroll/cursor positions where possible.
 - Test edge cases: clean repo, staged + unstaged + untracked mix, deleted files, empty commit message, failed commit (e.g. pre-commit hook), non-Git directory, binary/large files, narrow terminal resize (`100×28`).
-- Run `cargo install --path .` and verify `repoview .` works globally from any directory.
+- Run `cargo install --path .` and verify `glade .` works globally from any directory.

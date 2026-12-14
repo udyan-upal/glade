@@ -407,7 +407,7 @@ mod tests {
             static NEXT_ID: AtomicU64 = AtomicU64::new(0);
             let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
             let path = std::env::temp_dir().join(format!(
-                "repoview_fs_tree_{}_{}_{}",
+                "glade_fs_tree_{}_{}_{}",
                 label,
                 std::process::id(),
                 id

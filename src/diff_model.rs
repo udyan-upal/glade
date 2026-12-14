@@ -559,7 +559,7 @@ mod tests {
             .unwrap()
             .as_nanos();
         std::env::temp_dir().join(format!(
-            "repoview_diff_model_{}_{}_{}",
+            "glade_diff_model_{}_{}_{}",
             std::process::id(),
             nanos,
             name

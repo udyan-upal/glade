@@ -1,4 +1,4 @@
-# repoview
+# glade
 
 A fast, minimal terminal UI for browsing any directory or Git repository, viewing files and VS Code-style diffs, and staging/committing changes right from the terminal.
 
@@ -18,7 +18,7 @@ Built with **Rust** + [OpenTUI](https://opentui.com/docs/bindings/rust/) (`v0.9.
 │ notes.txt               ? ││                         │                        ││ [  ✓ Commit (1 staged)   ]  │
 │                           ││                         │                        ││ ● 002e9f0 feat: add quiet.. │
 ╰───────────────────────────╯╰──────────────────────────────────────────────────╯╰─────────────────────────────╯
- repoview  ~/path/to/repo  main            Tab pane  j/k move  d view  Space stage  c commit  r refresh  q quit
+ glade  ~/path/to/repo  main               Tab pane  j/k move  d view  Space stage  c commit  r refresh  q quit
 ```
 
 ## Features
@@ -46,26 +46,26 @@ Built with **Rust** + [OpenTUI](https://opentui.com/docs/bindings/rust/) (`v0.9.
 ### Build & Install
 
 ```sh
-git clone <repo-url> repoview
-cd repoview
+git clone https://github.com/udyan-upal/glade.git
+cd glade
 
 # 1. Fetch OpenTUI v0.9.17 native static library into vendor/opentui-native
 ./scripts/fetch-opentui.sh
 
-# 2. Build and install the `repoview` binary into ~/.cargo/bin
+# 2. Build and install the `glade` binary into ~/.cargo/bin
 cargo install --path .
 ```
 
-The installed binary links OpenTUI statically (`libopentui.a`), so `repoview` runs standalone from any directory.
+The installed binary links OpenTUI statically (`libopentui.a`), so `glade` runs standalone from any directory.
 
 ## Usage
 
 ```sh
-repoview .              # open current directory
-repoview /path/to/repo  # open a specific directory or repository
-repoview                # defaults to '.'
-repoview --help         # print usage
-repoview --version      # print version
+glade .              # open current directory
+glade /path/to/repo  # open a specific directory or repository
+glade                # defaults to '.'
+glade --help         # print usage
+glade --version      # print version
 ```
 
 ## Keybindings

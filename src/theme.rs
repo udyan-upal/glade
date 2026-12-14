@@ -1,4 +1,4 @@
-//! Tokyo Night palette & Boxed border styling constants for `repoview`.
+//! Tokyo Night palette & Boxed border styling constants for `glade`.
 
 use opentui::style::{BorderStyle, Color};
 

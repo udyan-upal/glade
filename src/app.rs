@@ -1,4 +1,4 @@
-//! Central application state for `repoview`.
+//! Central application state for `glade`.
 
 use crate::diff_model::{DiffData, FileLoadResult, build_diff, is_binary, load_file_preview};
 use crate::fs_tree::FileTree;
@@ -557,7 +557,7 @@ mod tests {
             .duration_since(UNIX_EPOCH)
             .unwrap()
             .as_nanos();
-        let dir = std::env::temp_dir().join(format!("repoview_app_test_{name}_{nanos}"));
+        let dir = std::env::temp_dir().join(format!("glade_app_test_{name}_{nanos}"));
         fs::create_dir_all(&dir).unwrap();
         dir
     }

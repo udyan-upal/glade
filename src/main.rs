@@ -1,5 +1,5 @@
 use opentui::prelude::*;
-use repoview::app::AppState;
+use glade::app::AppState;
 use std::path::{Path, PathBuf};
 
 #[derive(Debug, PartialEq, Eq)]
@@ -26,13 +26,13 @@ where
                     continue;
                 }
                 s if s.starts_with('-') && s != "-" => {
-                    return Err(format!("unknown option: {s}\nTry 'repoview --help' for usage."));
+                    return Err(format!("unknown option: {s}\nTry 'glade --help' for usage."));
                 }
                 _ => {}
             }
         }
         if path.is_some() {
-            return Err(format!("unexpected extra argument: {arg}\nTry 'repoview --help' for usage."));
+            return Err(format!("unexpected extra argument: {arg}\nTry 'glade --help' for usage."));
         }
         path = Some(PathBuf::from(arg));
     }
@@ -53,11 +53,11 @@ fn validate_and_canonicalize(path: &Path) -> std::result::Result<PathBuf, String
 fn print_help() {
     println!(
         "\
-repoview {version}
+glade {version}
 Fast terminal UI for browsing any directory or Git repository.
 
 USAGE:
-    repoview [OPTIONS] [PATH]
+    glade [OPTIONS] [PATH]
 
 ARGS:
     [PATH]    Directory to open (defaults to current directory '.')
@@ -73,7 +73,7 @@ fn main() -> opentui::Result<()> {
     let action = match parse_args(std::env::args()) {
         Ok(action) => action,
         Err(msg) => {
-            eprintln!("repoview: {msg}");
+            eprintln!("glade: {msg}");
             std::process::exit(2);
         }
     };
@@ -84,7 +84,7 @@ fn main() -> opentui::Result<()> {
             return Ok(());
         }
         CliAction::Version => {
-            println!("repoview {}", env!("CARGO_PKG_VERSION"));
+            println!("glade {}", env!("CARGO_PKG_VERSION"));
             return Ok(());
         }
         CliAction::Run(path) => path,
@@ -93,14 +93,14 @@ fn main() -> opentui::Result<()> {
     let root = match validate_and_canonicalize(&target) {
         Ok(root) => root,
         Err(msg) => {
-            eprintln!("repoview: {msg}");
+            eprintln!("glade: {msg}");
             std::process::exit(1);
         }
     };
 
     let app = App::new(AppOptions::default())?;
     let state = AppState::load(root);
-    repoview::ui::mount(&app, state);
+    glade::ui::mount(&app, state);
     app.run()
 }
 
@@ -115,21 +115,21 @@ mod tests {
 
     #[test]
     fn cli_parses_defaults_flags_and_paths() {
-        assert_eq!(parse_args(args(&["repoview"])), Ok(CliAction::Run(PathBuf::from("."))));
+        assert_eq!(parse_args(args(&["glade"])), Ok(CliAction::Run(PathBuf::from("."))));
         assert_eq!(
-            parse_args(args(&["repoview", "/tmp"])),
+            parse_args(args(&["glade", "/tmp"])),
             Ok(CliAction::Run(PathBuf::from("/tmp")))
         );
-        assert_eq!(parse_args(args(&["repoview", "-h"])), Ok(CliAction::Help));
-        assert_eq!(parse_args(args(&["repoview", "--help"])), Ok(CliAction::Help));
-        assert_eq!(parse_args(args(&["repoview", "-V"])), Ok(CliAction::Version));
-        assert_eq!(parse_args(args(&["repoview", "--version"])), Ok(CliAction::Version));
+        assert_eq!(parse_args(args(&["glade", "-h"])), Ok(CliAction::Help));
+        assert_eq!(parse_args(args(&["glade", "--help"])), Ok(CliAction::Help));
+        assert_eq!(parse_args(args(&["glade", "-V"])), Ok(CliAction::Version));
+        assert_eq!(parse_args(args(&["glade", "--version"])), Ok(CliAction::Version));
         assert_eq!(
-            parse_args(args(&["repoview", "--", "-weird-dir"])),
+            parse_args(args(&["glade", "--", "-weird-dir"])),
             Ok(CliAction::Run(PathBuf::from("-weird-dir")))
         );
-        assert!(parse_args(args(&["repoview", "--unknown"])).is_err());
-        assert!(parse_args(args(&["repoview", "a", "b"])).is_err());
+        assert!(parse_args(args(&["glade", "--unknown"])).is_err());
+        assert!(parse_args(args(&["glade", "a", "b"])).is_err());
     }
 
     #[test]
@@ -138,7 +138,7 @@ mod tests {
             .duration_since(UNIX_EPOCH)
             .unwrap()
             .as_nanos();
-        let base = std::env::temp_dir().join(format!("repoview_main_test_{nanos}"));
+        let base = std::env::temp_dir().join(format!("glade_main_test_{nanos}"));
         std::fs::create_dir_all(&base).unwrap();
         let file = base.join("sample.txt");
         std::fs::write(&file, "hello").unwrap();

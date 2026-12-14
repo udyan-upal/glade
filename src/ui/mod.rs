@@ -421,7 +421,7 @@ impl UiController {
 pub fn mount(app: &App, state: AppState) {
     let status_badge = Text::new(
         app,
-        " repoview ".fg(theme::ACCENT_FG).bg(theme::ACCENT).bold(),
+        " glade ".fg(theme::ACCENT_FG).bg(theme::ACCENT).bold(),
     )
     .shrink(0.0)
     .wrap(WrapMode::None);
@@ -701,7 +701,7 @@ mod tests {
             .duration_since(UNIX_EPOCH)
             .unwrap()
             .as_nanos();
-        let dir = std::env::temp_dir().join(format!("repoview_ui_test_{name}_{nanos}"));
+        let dir = std::env::temp_dir().join(format!("glade_ui_test_{name}_{nanos}"));
         fs::create_dir_all(&dir).unwrap();
         dir
     }
@@ -743,7 +743,7 @@ mod tests {
             screen.contains("[3] Git Changes"),
             "missing [3] Git Changes:\n{screen}"
         );
-        assert!(screen.contains("repoview"), "missing status badge:\n{screen}");
+        assert!(screen.contains("glade"), "missing status badge:\n{screen}");
 
         // Narrow terminal sanity (100x28) should not panic, garble borders, or clip header counts.
         app.resize(100, 28);

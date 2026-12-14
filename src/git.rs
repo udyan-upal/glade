@@ -555,7 +555,7 @@ mod tests {
                 .expect("system time")
                 .as_nanos();
             let dir = std::env::temp_dir().join(format!(
-                "repoview-git-test-{label}-{}-{unique}",
+                "glade-git-test-{label}-{}-{unique}",
                 std::process::id()
             ));
             fs::create_dir_all(&dir).expect("create temp dir");
@@ -602,8 +602,8 @@ mod tests {
             if !init_main.status.success() {
                 self.git(&["init"]);
             }
-            self.git(&["config", "user.email", "test@repoview.local"]);
-            self.git(&["config", "user.name", "Repoview Test"]);
+            self.git(&["config", "user.email", "test@glade.local"]);
+            self.git(&["config", "user.name", "Glade Test"]);
         }
     }
 

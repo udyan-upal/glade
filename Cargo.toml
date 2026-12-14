@@ -1,8 +1,9 @@
 [package]
-name = "repoview"
+name = "glade"
 version = "0.1.0"
 edition = "2024"
 description = "Fast terminal UI for browsing any directory or Git repository"
+repository = "https://github.com/udyan-upal/glade"
 
 [dependencies]
 opentui = { git = "https://github.com/anomalyco/opentui", tag = "v0.9.17", features = ["static", "tree-sitter"] }
