@@ -917,9 +917,10 @@ impl AppState {
 
     /// Whether the currently open viewer document can be edited as plain text.
     pub fn can_edit_current(&self) -> bool {
-        self.viewer.as_ref().is_some_and(|doc| {
-            matches!(doc.content, FileLoadResult::Text(_)) && !doc.abs_path.is_dir()
-        })
+        !self.viewer_pinned
+            && self.viewer.as_ref().is_some_and(|doc| {
+                matches!(doc.content, FileLoadResult::Text(_)) && !doc.abs_path.is_dir()
+            })
     }
 
     /// Enter the simple file editor for the current text document.
@@ -959,10 +960,19 @@ impl AppState {
             return false;
         }
         self.editor_dirty = false;
-        if let Some(doc) = self.viewer.as_mut() {
-            doc.content = FileLoadResult::Text(text.to_string());
-        }
         self.refresh_git_and_viewer();
+        // Recompute the viewer document/diff from the saved working file so header stats
+        // and the diff view stay in sync immediately while edit mode is still active.
+        if let Some(existing) = self.viewer.clone() {
+            let repo_rel = self.repo_rel_for_abs(&existing.abs_path);
+            self.open_document(
+                existing.rel_path,
+                existing.abs_path,
+                repo_rel,
+                false,
+                Some((existing.mode, existing.cursor_line, existing.peek_hunk_id)),
+            );
+        }
         self.toast = Some(format!("saved {rel_path}"));
         true
     }

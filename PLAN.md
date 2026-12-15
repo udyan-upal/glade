@@ -77,7 +77,7 @@ Visual reference: `prototype.html` (**Boxed** style · **Tokyo Night** theme).
 - **File View:**
   - Syntax-highlighted source (via OpenTUI `Code` + Tree-sitter or fallback plain text) with line numbers.
   - VS Code-style colored left gutter bar (`┃`) on modified/added lines.
-  - Clicking/pressing `Enter` on a changed line toggles an inline **Change Peek** showing that hunk's diff (with a quick jump to Split Diff).
+  - Pressing `Enter` toggles an inline **Change Peek** showing the hunk's diff (with a quick jump to Split Diff). Clicking any line (changed or clean) enters the simple editor.
 - **Simple Editor (`Edit` pill / `e` / click a line):**
   - Edit plain-text files in place with a multiline `Textarea` and syntax highlighting; `Tab` inserts 4 spaces and `Enter` carries over the current line's indentation.
   - Changes stay in memory and are **never auto-saved**; clicking the `Save` button writes the file to disk and refreshes Git status.
@@ -219,7 +219,7 @@ glade/
 - Render the header mode switcher (`[ File | Split | Unified ]`, `d` shortcut):
   - **Split Diff:** 2-column side-by-side with red/green gutters, word highlights, and spacer rows.
   - **Unified Diff:** single-column diff with `@@` hunks.
-  - **File View:** syntax-highlighted lines with line numbers, VS Code gutter bars (`┃`), and inline hunk peek on `Enter`/click.
+  - **File View:** syntax-highlighted lines with line numbers, VS Code gutter bars (`┃`), and inline hunk peek on `Enter`.
 - Add binary-file detection and 2 MB preview cap.
 
 ### Milestone 6 — Stage, Unstage & Commit Flow

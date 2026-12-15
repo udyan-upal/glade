@@ -27,7 +27,7 @@ Built with **Rust** + [OpenTUI](https://opentui.com/docs/bindings/rust/) (`v0.9.
 - **`[2]` Viewer (`File` · `Split` · `Unified`):**
   - **Split Diff:** VS Code-style side-by-side view (`HEAD` vs Working Tree) with aligned lines, red/green gutters, spacer cells, and inline word-level highlights.
   - **Unified Diff:** Compact inline diff with `@@` hunk headers and old/new line numbers. This is the default view when you open a modified file (press `d` to cycle).
-  - **File View:** Tree-sitter syntax highlighting, line numbers, VS Code-style colored git gutter bars, and click/`Enter` inline hunk peeks.
+  - **File View:** Tree-sitter syntax highlighting, line numbers, VS Code-style colored git gutter bars, and `Enter` inline hunk peeks. Clicking any line — changed or clean — enters the editor.
   - **Simple Editor:** click the `Edit` pill, press `e`, or click a line in File view to edit the file in place with syntax highlighting. `Tab` inserts 4 spaces and `Enter` keeps the current line's indentation. Changes are kept in memory until you click the **`Save`** button — there is no auto-save. Press `Esc` to leave edit mode without saving (discarding any draft) and return to the previous non-edit view; unsaved changes block switching files or modes until saved or discarded with `Esc`.
   - **Markdown Preview:** `.md` files show a `Preview` pill in the viewer header; click it or press `p` to render headings, lists, task boxes, tables, links, and syntax-highlighted fenced code. Click again to return to the previous view.
   - Safe guardrails for binary files and files larger than 2 MiB.
@@ -121,7 +121,7 @@ glade --version         # print version
 | `r` | Global | Force immediate refresh |
 | `q` / `Ctrl+c` | Global (non-input) | Quit |
 
-Mouse clicks are also supported across all three panes (selecting rows, switching `Changes`/`History` tabs, opening commits and commit files, clicking tree Git badges, switching `File`/`Split`/`Unified`, peeking hunks, staging/unstaging, and committing).
+Mouse clicks are also supported across all three panes (selecting rows, switching `Changes`/`History` tabs, opening commits and commit files, clicking tree Git badges, switching `File`/`Split`/`Unified`, clicking a line to edit, staging/unstaging, and committing).
 
 ## Development (startup of the contribution)
 

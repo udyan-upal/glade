@@ -259,3 +259,72 @@ fn editing_a_git_modified_file_works_from_unified_diff_view() {
 
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn modified_file_save_updates_stats_and_returns_to_diff() {
+    let dir = temp_dir("mod_check");
+    git(&dir, &["init", "-b", "main"]);
+    git(&dir, &["config", "user.name", "Test User"]);
+    git(&dir, &["config", "user.email", "test@example.com"]);
+    fs::write(dir.join("lib.rs"), "fn lib() {}\n").unwrap();
+    git(&dir, &["add", "-A"]);
+    git(&dir, &["commit", "-m", "seed"]);
+    fs::write(dir.join("lib.rs"), "fn lib() { let x = 1; }\n").unwrap();
+
+    let app = mount_dir(&dir, 140, 36);
+    let before = app.text();
+    assert!(before.contains("Unified Diff"), "{before}");
+    assert!(
+        before
+            .lines()
+            .any(|line| line.contains("[2] lib.rs") && line.contains("+1 -1")),
+        "{before}"
+    );
+
+    app.press("e");
+    app.type_text("// edit\n");
+    click_text(&app, "Save");
+    let saved = app.text();
+    assert!(
+        saved
+            .lines()
+            .any(|line| line.contains("[2] lib.rs") && line.contains("+2 -1")),
+        "header stats should update immediately after save:\n{saved}"
+    );
+
+    app.press("esc");
+    let after = app.text();
+    assert!(after.contains("Unified Diff"), "{after}");
+    assert!(after.contains("// edit"), "{after}");
+    assert_eq!(
+        fs::read_to_string(dir.join("lib.rs")).unwrap(),
+        "// edit\nfn lib() { let x = 1; }\n"
+    );
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn clicking_a_changed_line_enters_editor_like_any_line() {
+    let dir = temp_dir("changed_line_edit");
+    git(&dir, &["init", "-b", "main"]);
+    git(&dir, &["config", "user.name", "Test User"]);
+    git(&dir, &["config", "user.email", "test@example.com"]);
+    fs::write(dir.join("lib.rs"), "fn lib() {}\n").unwrap();
+    git(&dir, &["add", "-A"]);
+    git(&dir, &["commit", "-m", "seed"]);
+    fs::write(dir.join("lib.rs"), "fn lib() { let x = 1; }\n").unwrap();
+
+    let app = mount_dir(&dir, 140, 36);
+    app.press("d");
+    assert!(app.text().contains("Git gutter active"), "{}", app.text());
+    click_text(&app, "let x = 1");
+    let editing = app.text();
+    assert!(editing.contains("Editing"), "{editing}");
+    assert_eq!(
+        fs::read_to_string(dir.join("lib.rs")).unwrap(),
+        "fn lib() { let x = 1; }\n"
+    );
+
+    let _ = fs::remove_dir_all(&dir);
+}

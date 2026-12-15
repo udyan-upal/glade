@@ -681,7 +681,7 @@ impl ViewerPane {
                 } else if doc.diff.is_some() {
                     if editable {
                         (
-                            "Git gutter active · click changed line to peek · click line or e to edit",
+                            "Git gutter active · press Enter to peek · click line or e to edit",
                             true,
                         )
                     } else {
@@ -997,22 +997,7 @@ impl ViewerPane {
                 .overflow(Overflow::Hidden)
                 .child(&line_text);
 
-            if let Some(hid) = hunk_id
-                && change.is_some()
-            {
-                let on_peek = Rc::clone(&self.callbacks.on_peek_toggle);
-                let current_peek = doc.peek_hunk_id;
-                line_row
-                    .mouse_pointer(MousePointer::POINTER)
-                    .on_click(move |_cx, _ev| {
-                        let next = if current_peek == Some(hid) {
-                            None
-                        } else {
-                            Some(hid)
-                        };
-                        (on_peek)(next);
-                    });
-            } else if is_editable_doc(doc) {
+            if is_editable_doc(doc) {
                 let on_edit = Rc::clone(&self.callbacks.on_edit_request);
                 line_row
                     .mouse_pointer(MousePointer::POINTER)
@@ -1446,6 +1431,7 @@ mod tests {
         focus_count: usize,
         modes: Vec<ViewMode>,
         peeks: Vec<Option<usize>>,
+        edit_requests: usize,
     }
 
     fn make_pane(app: &App) -> (ViewerPane, Rc<RefCell<RecordedCallbacks>>) {
@@ -1453,6 +1439,7 @@ mod tests {
         let rec_focus = Rc::clone(&recorded);
         let rec_mode = Rc::clone(&recorded);
         let rec_peek = Rc::clone(&recorded);
+        let rec_edit = Rc::clone(&recorded);
 
         let pane = ViewerPane::new(
             app,
@@ -1460,7 +1447,7 @@ mod tests {
                 on_focus: Rc::new(move || rec_focus.borrow_mut().focus_count += 1),
                 on_mode_change: Rc::new(move |mode| rec_mode.borrow_mut().modes.push(mode)),
                 on_peek_toggle: Rc::new(move |hunk| rec_peek.borrow_mut().peeks.push(hunk)),
-                on_edit_request: Rc::new(|| {}),
+                on_edit_request: Rc::new(move || rec_edit.borrow_mut().edit_requests += 1),
                 on_save_editor: Rc::new(|_| {}),
                 on_editor_dirty_change: Rc::new(|_| {}),
                 on_editor_focus_change: Rc::new(|_| {}),
@@ -1676,18 +1663,18 @@ mod tests {
         assert!(screen.contains("[2] src/main.rs"), "{screen}");
         assert!(screen.contains("+2 -1"), "{screen}");
         assert!(
-            screen.contains("Git gutter active · click changed line to peek"),
+            screen.contains("Git gutter active · press Enter to peek · click line or e to edit"),
             "{screen}"
         );
         assert!(screen.contains("┃"), "expected gutter bar:\n{screen}");
         assert!(screen.contains("let x = new;"), "{screen}");
 
-        // Clicking a changed line fires on_peek_toggle(Some(0)) and on_focus().
+        // Clicking any line (including a changed line) requests edit mode.
         let cap = app.render();
         let (x, y) = find_text_coords(&cap, "let x = new;").expect("changed line present");
         app.click(x, y);
-        assert_eq!(recorded.borrow().focus_count, 1);
-        assert_eq!(recorded.borrow().peeks, vec![Some(0)]);
+        assert_eq!(recorded.borrow().edit_requests, 1);
+        assert!(recorded.borrow().peeks.is_empty());
 
         // Render with peek box open on hunk 0.
         let doc_peek = sample_doc(ViewMode::File, Some(0));
@@ -1705,13 +1692,13 @@ mod tests {
         // Clicking [Split Diff] closes peek and switches mode to SplitDiff.
         let (sx, sy) = find_text_coords(&cap_peek, "[Split Diff]").expect("[Split Diff] button");
         app.click(sx, sy);
-        assert_eq!(recorded.borrow().peeks, vec![Some(0), None]);
+        assert_eq!(recorded.borrow().peeks, vec![None]);
         assert_eq!(recorded.borrow().modes, vec![ViewMode::SplitDiff]);
 
         // Clicking [Close] fires on_peek_toggle(None).
         let (cx, cy) = find_text_coords(&cap_peek, "[Close]").expect("[Close] button");
         app.click(cx, cy);
-        assert_eq!(recorded.borrow().peeks, vec![Some(0), None, None]);
+        assert_eq!(recorded.borrow().peeks, vec![None, None]);
     }
 
     #[test]
