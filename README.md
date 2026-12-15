@@ -37,7 +37,7 @@ Built with **Rust** + [OpenTUI](https://opentui.com/docs/bindings/rust/) (`v0.9.
   - Rows are grouped into collapsible **Tracked** / **Untracked** sections with counts, colored square status icons (`⊟` modified, `⊞` added/untracked, `⊠` deleted), per-file `+` / `−` staging buttons, and `+N -M` stats.
   - Stage/unstage single files (`Space` or the row `+`/`−` button, or the section `+`/`−` button) or all files (`a`/`u` or the `Stage All` menu).
   - **Branch bar:** `⎇ branch` and an `↑ N Push` split button (offers `Publish branch` when no upstream is configured).
-  - Docked commit box (`c` to focus, `Ctrl+Enter` or click to commit) with an expand toggle, a `Commit Tracked` / `Commit All` split menu (tracked-only by default, so untracked files are not swept in), and latest-commit undo (`↶`) and copy-hash (`⧉`) actions.
+  - Docked commit box (`c` to focus, `Ctrl+Enter` or click to commit) with an expand toggle, a `Commit Tracked` / `Commit All` split menu (tracked-only by default, so untracked files are not swept in), and a latest-commit `Copy` button for the short hash.
   - Works smoothly on plain non-Git directories (shows `"Not a git repository"` and hides the commit box).
 - **Auto-Refresh:** Quietly checks for file and Git changes every **5 seconds** without resetting scroll positions or interrupting a commit draft. On the History tab, new commits appear automatically while the current selection is kept by hash.
 

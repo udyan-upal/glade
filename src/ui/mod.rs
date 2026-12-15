@@ -697,7 +697,6 @@ pub fn mount(app: &App, state: AppState) {
         let w_push = weak.clone();
         let w_commit_mode = weak.clone();
         let w_expand = weak.clone();
-        let w_undo = weak.clone();
         let w_copy_hash = weak.clone();
         let git_changes = GitChangesPane::new(
             app,
@@ -850,13 +849,8 @@ pub fn mount(app: &App, state: AppState) {
                         ctrl.render_all();
                     }
                 }),
-                on_undo_commit: Rc::new(move || {
-                    if let Some(ctrl) = w_undo.upgrade() {
-                        ctrl.state.borrow_mut().undo_last_commit();
-                        ctrl.render_all();
-                    }
-                }),
                 on_copy_last_hash: Rc::new(move || {
+                    // Copy the latest short commit hash to the system clipboard.
                     if let Some(ctrl) = w_copy_hash.upgrade() {
                         let hash = ctrl
                             .state

@@ -50,7 +50,6 @@ pub struct GitChangesCallbacks {
     pub on_push: Rc<dyn Fn(bool)>,
     pub on_commit_mode_change: Rc<dyn Fn(CommitMode)>,
     pub on_toggle_commit_expanded: Rc<dyn Fn()>,
-    pub on_undo_commit: Rc<dyn Fn()>,
     pub on_copy_last_hash: Rc<dyn Fn()>,
 }
 
@@ -107,8 +106,8 @@ pub struct GitChangesPane {
     commit_button: View,
     commit_btn_label: Text,
     commit_chevron: Text,
-    last_commit_text: Text,
-    last_undo_btn: Text,
+    last_commit_hash: Text,
+    last_commit_subject: Text,
     last_copy_btn: Text,
     counts: Rc<Cell<(usize, usize)>>,
     commit_mode_cell: Rc<Cell<CommitMode>>,
@@ -439,8 +438,14 @@ impl GitChangesPane {
             .child(&commit_button)
             .child(&commit_chevron);
 
-        let last_commit_text = Text::new(app, "● (no commits yet)")
+        let last_commit_hash = Text::new(app, "● (no commits yet)")
             .fg(theme::DIM)
+            .height(1)
+            .shrink(0.0)
+            .wrap(WrapMode::None);
+
+        let last_commit_subject = Text::new(app, "")
+            .fg(theme::MUTED)
             .height(1)
             .grow(1.0)
             .shrink(1.0)
@@ -448,22 +453,17 @@ impl GitChangesPane {
             .wrap(WrapMode::None)
             .truncate(true);
 
-        let last_undo_btn = Text::new(app, "↶")
+        let last_copy_btn = Text::new(app, "Copy")
             .fg(theme::MUTED)
-            .selectable(false)
-            .visible(false)
-            .mouse_pointer(MousePointer::POINTER);
-        let last_copy_btn = Text::new(app, "⧉")
-            .fg(theme::MUTED)
+            .bg(theme::SURFACE)
+            .bold()
             .selectable(false)
             .visible(false)
             .mouse_pointer(MousePointer::POINTER);
         let last_commit_actions = View::new(app)
             .row()
             .shrink(0.0)
-            .gap(1)
             .align_items(Align::Center)
-            .child(&last_undo_btn)
             .child(&last_copy_btn);
 
         let last_commit_row = View::new(app)
@@ -473,7 +473,8 @@ impl GitChangesPane {
             .gap(1)
             .align_items(Align::Center)
             .overflow(Overflow::Hidden)
-            .child(&last_commit_text)
+            .child(&last_commit_hash)
+            .child(&last_commit_subject)
             .child(&last_commit_actions);
 
         let commit_box = View::new(app)
@@ -687,15 +688,6 @@ impl GitChangesPane {
         }
         {
             let on_focus_tb = Rc::clone(&callbacks.on_focus);
-            let on_undo = Rc::clone(&callbacks.on_undo_commit);
-            last_undo_btn.on_click(move |cx, _event| {
-                cx.stop_propagation();
-                on_focus_tb();
-                on_undo();
-            });
-        }
-        {
-            let on_focus_tb = Rc::clone(&callbacks.on_focus);
             let on_copy = Rc::clone(&callbacks.on_copy_last_hash);
             last_copy_btn.on_click(move |cx, _event| {
                 cx.stop_propagation();
@@ -735,8 +727,8 @@ impl GitChangesPane {
             commit_button,
             commit_btn_label,
             commit_chevron,
-            last_commit_text,
-            last_undo_btn,
+            last_commit_hash,
+            last_commit_subject,
             last_copy_btn,
             counts,
             commit_mode_cell,
@@ -1096,19 +1088,19 @@ impl GitChangesPane {
 
         match &git.last_commit {
             Some(commit) => {
-                self.last_commit_text.set_text(vec![
+                self.last_commit_hash.set_text(vec![
                     "● ".fg(theme::ACCENT),
                     commit.hash.clone().fg(theme::ACCENT).bold(),
-                    " ".into(),
-                    commit.subject.clone().fg(theme::MUTED),
                 ]);
+                self.last_commit_subject
+                    .set_text(commit.subject.clone().fg(theme::MUTED));
             }
             None => {
-                self.last_commit_text
+                self.last_commit_hash
                     .set_text("● (no commits yet)".fg(theme::DIM));
+                self.last_commit_subject.set_text("");
             }
         }
-        self.last_undo_btn.visible(git.last_commit.is_some());
         self.last_copy_btn.visible(git.last_commit.is_some());
 
         self.rendered_detail.set(None);

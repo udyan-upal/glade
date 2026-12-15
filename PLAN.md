@@ -103,7 +103,7 @@ Visual reference: `prototype.html` (**Boxed** style · **Tokyo Night** theme).
 - **Commit Box (docked at bottom of Pane `[3]`):**
   - Multi-line commit message input (`c` to focus, `Esc` to return to navigation) with a `⤢` expand toggle.
   - Primary **`Commit Tracked`** / **`Commit All`** split button (tracked-only by default; the menu switches mode). Submits staged changes, or stages tracked/all first when nothing is staged yet.
-  - Latest commit line with undo (`↶`, `git reset --soft HEAD~1`) and copy-hash (`⧉`) actions.
+  - Latest commit line with a `Copy` button for the commit hash.
   - 1-line **latest commit** preview (`● <short-hash> <subject>` via `git log -1 --format="%h %s"`).
 - **Non-Git Directory Mode:**
   - Hides the commit box and shows a clean `"Not a git repository"` empty state in Pane `[3]`.
