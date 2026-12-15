@@ -94,10 +94,10 @@ Visual reference: `prototype.html` (**Boxed** style · **Tokyo Night** theme).
   - Status filter: `All`, `Modified`, `Added`, `Deleted`, `Untracked`.
   - `View Diff +N -M` opens one combined unified diff for the current scope in Pane `[2]` (untracked files are synthesized as added-file diffs).
   - `Stage All` split button: the main click stages everything; the chevron menu offers `Stage All` / `Unstage All`.
-- **Grouped list:** collapsible `Tracked` / `Untracked` sections with counts, merged one row per path, colored square status icons, per-file staging checkboxes, and `+N -M` stats.
+- **Grouped list:** collapsible `Tracked` / `Untracked` sections with counts, merged one row per path, colored square status icons, per-file `+` / `−` staging buttons, and `+N -M` stats.
 - Selecting any item opens its diff in Pane `[2]` and syncs selection in Pane `[1]`.
 - **Stage / Unstage:**
-  - Toggle single file with `Space`, the row checkbox, or the section checkbox.
+  - Toggle single file with `Space`, the row `+`/`−` button, or the section `+`/`−` button.
   - Stage all / Unstage all via `a` / `u` or the `Stage All` split menu.
 - **Branch bar:** `⎇ branch` plus an `↑ N Push` split button; when no upstream exists it offers `Publish branch`.
 - **Commit Box (docked at bottom of Pane `[3]`):**

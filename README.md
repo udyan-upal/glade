@@ -34,8 +34,8 @@ Built with **Rust** + [OpenTUI](https://opentui.com/docs/bindings/rust/) (`v0.9.
   - Tab bar `Changes (N) | History`; press `g` (or click a tab) to switch between the working tree and commit log.
   - **History:** Newest-first commit list with short hash, subject, and relative date. Click a commit (or press `Enter`) to see its `N files changed`, then click a file to open the **parent-vs-commit** diff in Pane `[2]`. The commit diff is pinned so the 5-second auto-refresh never replaces it; `Esc`/`h` returns to the commit list.
   - **Changes:** `Uncommitted` scope dropdown (Uncommitted / Staged / Unstaged), a status filter (`All`, `Modified`, `Added`, `Deleted`, `Untracked`), `View Diff +N -M` for the whole working tree, and a `Stage All` split menu.
-  - Rows are grouped into collapsible **Tracked** / **Untracked** sections with counts, colored square status icons (`⊟` modified, `⊞` added/untracked, `⊠` deleted), per-file staging checkboxes, and `+N -M` stats.
-  - Stage/unstage single files (`Space` or the row checkbox, or the section checkbox) or all files (`a`/`u` or the `Stage All` menu).
+  - Rows are grouped into collapsible **Tracked** / **Untracked** sections with counts, colored square status icons (`⊟` modified, `⊞` added/untracked, `⊠` deleted), per-file `+` / `−` staging buttons, and `+N -M` stats.
+  - Stage/unstage single files (`Space` or the row `+`/`−` button, or the section `+`/`−` button) or all files (`a`/`u` or the `Stage All` menu).
   - **Branch bar:** `⎇ branch` and an `↑ N Push` split button (offers `Publish branch` when no upstream is configured).
   - Docked commit box (`c` to focus, `Ctrl+Enter` or click to commit) with an expand toggle, a `Commit Tracked` / `Commit All` split menu (tracked-only by default, so untracked files are not swept in), and latest-commit undo (`↶`) and copy-hash (`⧉`) actions.
   - Works smoothly on plain non-Git directories (shows `"Not a git repository"` and hides the commit box).

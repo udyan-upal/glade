@@ -164,14 +164,12 @@ pub struct ChangeRow {
 }
 
 impl ChangeRow {
-    /// Checkbox glyph for the row's staging state.
-    pub const fn checkbox(&self) -> &'static str {
-        if self.partially_staged {
-            "◩"
-        } else if self.staged {
-            "☑"
+    /// Staging action glyph: `+` stages/adds the file, `−` unstages it.
+    pub const fn stage_action(&self) -> &'static str {
+        if self.staged && !self.partially_staged {
+            "−"
         } else {
-            "☐"
+            "+"
         }
     }
 }

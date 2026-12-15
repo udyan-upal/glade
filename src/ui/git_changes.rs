@@ -7,8 +7,26 @@ use crate::app::{
 use crate::git::{CommitDetail, CommitFile, CommitSummary, GitRepo};
 use crate::theme;
 use opentui::prelude::*;
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
+
+/// Maximum branch-name characters shown in the Pane [3] branch row.
+const BRANCH_DISPLAY_LIMIT: usize = 6;
+
+/// Formats a branch name for the branch row, truncating names longer than
+/// [`BRANCH_DISPLAY_LIMIT`] characters with an ellipsis.
+fn display_branch_name(branch: &str) -> String {
+    if branch.chars().count() > BRANCH_DISPLAY_LIMIT {
+        let prefix: String = branch.chars().take(BRANCH_DISPLAY_LIMIT).collect();
+        format!("{prefix}…")
+    } else {
+        branch.to_string()
+    }
+}
+
+fn branch_is_truncated(branch: &str) -> bool {
+    branch.chars().count() > BRANCH_DISPLAY_LIMIT
+}
 
 /// Callbacks triggered by user interactions inside Pane [3].
 pub struct GitChangesCallbacks {
@@ -77,6 +95,10 @@ pub struct GitChangesPane {
     scroll: ScrollBox,
     branch_row: View,
     branch_label: Text,
+    branch_tooltip: View,
+    branch_tooltip_label: Text,
+    branch_name: Rc<RefCell<String>>,
+    branch_hovered: Rc<Cell<bool>>,
     push_label: Text,
     push_chevron: Text,
     commit_box: View,
@@ -287,7 +309,41 @@ impl GitChangesPane {
             .fg(theme::GIT_ADD)
             .wrap(WrapMode::None)
             .truncate(true)
+            .shrink(1.0)
+            .min_width(0)
             .selectable(false);
+        let branch_name = Rc::new(RefCell::new("main".to_string()));
+        let branch_hovered = Rc::new(Cell::new(false));
+        let branch_tooltip_label = Text::new(app, "")
+            .fg(theme::FG)
+            .bg(theme::SURFACE)
+            .wrap(WrapMode::None)
+            .truncate(true)
+            .selectable(false);
+        let branch_tooltip = View::new(app)
+            .row()
+            .absolute()
+            .position(Edge::Left, 0)
+            .position(Edge::Bottom, 1)
+            .z_index(100)
+            .max_width(Length::percent(100.0))
+            .padding_x(1)
+            .bg(theme::SURFACE)
+            .border(BorderStyle::Rounded)
+            .border_color(theme::BORDER)
+            .overflow(Overflow::Hidden)
+            .visible(false)
+            .child(&branch_tooltip_label);
+        {
+            let tooltip_for_hover = branch_tooltip.clone();
+            let branch_for_hover = Rc::clone(&branch_name);
+            let hovered_for_hover = Rc::clone(&branch_hovered);
+            branch_label.on_hover(move |_cx, is_hovered| {
+                hovered_for_hover.set(is_hovered);
+                let branch = branch_for_hover.borrow();
+                tooltip_for_hover.visible(is_hovered && branch_is_truncated(&branch));
+            });
+        }
         let push_label = Text::new(app, "↑ 0 Push")
             .fg(theme::MUTED)
             .wrap(WrapMode::None)
@@ -318,9 +374,10 @@ impl GitChangesPane {
             .bg(theme::BG)
             .justify(Justify::SpaceBetween)
             .align_items(Align::Center)
-            .overflow(Overflow::Hidden)
+            .overflow(Overflow::Visible)
             .child(&branch_label)
-            .child(&push_split);
+            .child(&push_split)
+            .child(&branch_tooltip);
 
         let commit_input = Textarea::new(app)
             .placeholder("Commit message... (Ctrl+Enter)")
@@ -666,6 +723,10 @@ impl GitChangesPane {
             scroll,
             branch_row,
             branch_label,
+            branch_tooltip,
+            branch_tooltip_label,
+            branch_name,
+            branch_hovered,
             push_label,
             push_chevron,
             commit_box,
@@ -858,8 +919,13 @@ impl GitChangesPane {
             .fg(theme::MUTED),
         );
 
+        self.branch_name.borrow_mut().clone_from(&git.branch);
         self.branch_label
-            .set_text(format!("⎇ {}", git.branch).fg(theme::GIT_ADD));
+            .set_text(format!("⎇ {}", display_branch_name(&git.branch)).fg(theme::GIT_ADD));
+        self.branch_tooltip_label
+            .set_text(git.branch.clone().fg(theme::FG));
+        self.branch_tooltip
+            .visible(branch_is_truncated(&git.branch) && self.branch_hovered.get());
 
         let (push_text, push_color) = if git.upstream.is_some() {
             let color = if git.ahead > 0 {
@@ -1294,14 +1360,12 @@ impl GitChangesPane {
             .iter()
             .filter(|row| row.staged && !row.partially_staged)
             .count();
-        let any_staged = rows.iter().any(|row| row.staged);
-        let next_stage = staged_count < rows.len();
-        let (check_glyph, check_color) = if staged_count == rows.len() {
-            ("☑", theme::GIT_ADD)
-        } else if any_staged {
-            ("◩", theme::GIT_MOD)
+        let all_staged = staged_count == rows.len();
+        let next_stage = !all_staged;
+        let (action_glyph, action_color) = if all_staged {
+            ("−", theme::MUTED)
         } else {
-            ("☐", theme::MUTED)
+            ("+", theme::GIT_ADD)
         };
 
         let chevron = if collapsed { "▸" } else { "▾" };
@@ -1321,20 +1385,20 @@ impl GitChangesPane {
         .truncate(true)
         .selectable(false);
 
-        let checkbox = Text::new(app, check_glyph.fg(check_color).bold())
-            .bg(theme::BG)
+        let stage_action = Text::new(app, format!(" {action_glyph} ").fg(action_color).bold())
+            .bg(theme::SURFACE)
             .shrink(0.0)
             .selectable(false)
             .mouse_pointer(MousePointer::POINTER);
 
         let on_focus_check = Rc::clone(&self.callbacks.on_focus);
         let on_set_group = Rc::clone(&self.callbacks.on_set_group_staged);
-        checkbox.on_click(move |cx, _event| {
+        stage_action.on_click(move |cx, _event| {
             cx.stop_propagation();
             on_focus_check();
             on_set_group(tracked, next_stage);
         });
-        checkbox.on_mouse(move |cx, event| {
+        stage_action.on_mouse(move |cx, event| {
             if matches!(event.kind, MouseEventKind::Down(MouseButton::Left)) {
                 cx.stop_propagation();
             }
@@ -1351,7 +1415,7 @@ impl GitChangesPane {
             .overflow(Overflow::Hidden)
             .mouse_pointer(MousePointer::POINTER)
             .child(&label)
-            .child(&checkbox);
+            .child(&stage_action);
 
         let on_focus = Rc::clone(&self.callbacks.on_focus);
         let on_toggle = Rc::clone(&self.callbacks.on_toggle_group_collapsed);
@@ -1413,34 +1477,37 @@ impl GitChangesPane {
             );
         }
 
-        let check_color = if row.partially_staged {
-            theme::GIT_MOD
-        } else if row.staged {
-            theme::GIT_ADD
-        } else {
+        let action_color = if row.staged && !row.partially_staged {
             theme::MUTED
+        } else if row.partially_staged {
+            theme::GIT_MOD
+        } else {
+            theme::GIT_ADD
         };
-        let checkbox = Text::new(app, row.checkbox().fg(check_color).bold())
-            .bg(row_bg)
-            .shrink(0.0)
-            .selectable(false)
-            .mouse_pointer(MousePointer::POINTER);
+        let stage_action = Text::new(
+            app,
+            format!(" {} ", row.stage_action()).fg(action_color).bold(),
+        )
+        .bg(theme::SURFACE)
+        .shrink(0.0)
+        .selectable(false)
+        .mouse_pointer(MousePointer::POINTER);
 
         let path = row.path.clone();
         let next_stage = !(row.staged && !row.partially_staged);
         let on_focus_stage = Rc::clone(&self.callbacks.on_focus);
         let on_toggle_stage = Rc::clone(&self.callbacks.on_toggle_stage);
-        checkbox.on_click(move |cx, _event| {
+        stage_action.on_click(move |cx, _event| {
             cx.stop_propagation();
             on_focus_stage();
             on_toggle_stage(path.clone(), next_stage);
         });
-        checkbox.on_mouse(move |cx, event| {
+        stage_action.on_mouse(move |cx, event| {
             if matches!(event.kind, MouseEventKind::Down(MouseButton::Left)) {
                 cx.stop_propagation();
             }
         });
-        right.add(&checkbox);
+        right.add(&stage_action);
 
         let row_view = View::new(app)
             .row()
@@ -1736,5 +1803,24 @@ fn update_commit_button_visual(
             .bg(theme::SURFACE)
             .mouse_pointer(MousePointer::DEFAULT);
         label.set_text(text.fg(theme::MUTED));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn branch_names_longer_than_six_chars_are_truncated() {
+        assert_eq!(display_branch_name("feature/very-long"), "featur…");
+        assert_eq!(display_branch_name("1234567"), "123456…");
+        assert_eq!(display_branch_name("ééééééé"), "éééééé…");
+    }
+
+    #[test]
+    fn branch_names_of_six_chars_or_fewer_are_unchanged() {
+        assert_eq!(display_branch_name("main"), "main");
+        assert_eq!(display_branch_name("123456"), "123456");
+        assert_eq!(display_branch_name(""), "");
     }
 }

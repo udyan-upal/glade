@@ -1,5 +1,5 @@
 //! End-to-end toolbar interactions for the Changes tab: scope, filter, staging,
-//! View Diff, commit mode, push menu, expand, and per-file checkboxes.
+//! View Diff, commit mode, push menu, expand, and per-file +/- actions.
 
 use glade::app::AppState;
 use glade::ui::mount;
@@ -110,16 +110,42 @@ fn click_glyph(app: &TestApp, row_needle: &str, glyph: &str) {
     let cap = app.render();
     for y in 0..cap.height {
         let line = cap.row(y);
-        if line.contains(row_needle)
-            && let Some(byte_idx) = line.find(glyph)
+        let needle_in_right_pane = line
+            .match_indices(row_needle)
+            .any(|(byte_idx, _)| line[..byte_idx].chars().count() as u16 >= PANE_MIN_COL);
+        if !needle_in_right_pane {
+            continue;
+        }
+        for (byte_idx, _) in line
+            .match_indices(glyph)
+            .collect::<Vec<_>>()
+            .into_iter()
+            .rev()
         {
             let col = line[..byte_idx].chars().count() as u16;
-            app.click(col, y as u16);
-            app.render();
-            return;
+            if col >= PANE_MIN_COL {
+                app.click(col, y as u16);
+                app.render();
+                return;
+            }
         }
     }
     panic!("missing {glyph} on {row_needle}:\n{}", cap.text());
+}
+
+fn assert_row_action(app: &TestApp, row_needle: &str, action: &str) {
+    let screen = app.text();
+    let matched = screen
+        .lines()
+        .filter(|line| line.contains(row_needle))
+        .any(|line| {
+            let before_border = &line[..line.rfind('│').unwrap_or(line.len())];
+            before_border.trim_end().ends_with(action)
+        });
+    assert!(
+        matched,
+        "expected {action:?} action on {row_needle:?}:\n{screen}"
+    );
 }
 
 #[test]
@@ -161,20 +187,14 @@ fn scope_filter_and_stage_all_controls() {
     click(&app, "▽");
     click(&app, "All files");
     click(&app, "Stage All");
-    let staged_all = app.text();
-    assert!(
-        staged_all.contains("☑"),
-        "Stage All should check every row:\n{staged_all}"
-    );
+    assert_row_action(&app, "lib.rs", "−");
+    assert_row_action(&app, "highlight.rs", "−");
 
     // Unstage All via the split-button menu.
     click_chevron(&app, "Stage All");
     click(&app, "Unstage All");
-    let unstaged = app.text();
-    assert!(
-        unstaged.contains("☐"),
-        "Unstage All should clear the checkboxes:\n{unstaged}"
-    );
+    assert_row_action(&app, "lib.rs", "+");
+    assert_row_action(&app, "highlight.rs", "+");
 
     let _ = fs::remove_dir_all(&dir);
 }
@@ -223,22 +243,80 @@ fn view_diff_commit_mode_push_menu_and_expand() {
 }
 
 #[test]
-fn group_and_file_checkboxes_stage() {
-    let dir = seeded_repo("checkboxes");
+fn group_and_file_stage_buttons_stage() {
+    let dir = seeded_repo("stage_buttons");
     let app = mount_repo(&dir);
 
-    // Clicking the Untracked group checkbox stages only the untracked file.
-    click_glyph(&app, "Untracked  1", "☐");
+    // Clicking the Untracked group + button stages only the untracked file.
+    click_glyph(&app, "Untracked  1", "+");
     let after = app.text();
     assert!(
-        after.contains("☑"),
-        "group checkbox should stage the untracked file:\n{after}"
+        after.contains("Tracked  3") && !after.contains("Untracked  1"),
+        "group + should add the untracked file to Tracked:\n{after}"
     );
 
-    // Clicking a file checkbox stages that file (lib.rs is unstaged tracked).
-    click_glyph(&app, "lib.rs", "☐");
-    let staged = app.text();
-    assert!(staged.contains("☑"), "{staged}");
+    // Clicking a row + button stages that file (lib.rs is unstaged tracked).
+    click_glyph(&app, "lib.rs", "+");
+    assert_row_action(&app, "lib.rs", "−");
 
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn long_branch_name_truncates_and_hover_reveals_full_name() {
+    let dir = seeded_repo("branch_hover");
+    git(&dir, &["checkout", "-b", "feature/very-long"]);
+    let app = mount_repo(&dir);
+
+    let cap = app.render();
+    let (x, y) = coords(&cap, "⎇ featur…")
+        .unwrap_or_else(|| panic!("missing truncated branch label:\n{}", cap.text()));
+    assert!(
+        coords(&cap, "feature/very-long").is_none(),
+        "full branch name should not appear in Pane [3] before hover:\n{}",
+        cap.text()
+    );
+
+    // Hovering the truncated label reveals a tooltip with the full branch name.
+    app.hover(x + 1, y);
+    let hovered = app.render();
+    let (full_x, full_y) = coords(&hovered, "feature/very-long").unwrap_or_else(|| {
+        panic!(
+            "hover tooltip missing full branch name:\n{}",
+            hovered.text()
+        )
+    });
+    assert!(
+        full_y < y,
+        "tooltip should appear near the branch label above it\n{}",
+        hovered.text()
+    );
+    assert!(full_x >= PANE_MIN_COL);
+
+    // Moving the pointer away hides the tooltip again.
+    app.hover(5, 5);
+    let after = app.render();
+    assert!(
+        coords(&after, "feature/very-long").is_none(),
+        "tooltip should hide after pointer leaves the branch label:\n{}",
+        after.text()
+    );
+    assert!(after.text().contains("⎇ featur…"), "{}", after.text());
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn short_branch_name_is_shown_unchanged() {
+    let dir = seeded_repo("branch_short");
+    let app = mount_repo(&dir);
+    let cap = app.render();
+    assert!(cap.text().contains("⎇ main"), "{}", cap.text());
+    assert!(!cap.text().contains("⎇ mai…"), "{}", cap.text());
+
+    let (x, y) = coords(&cap, "⎇ main").unwrap();
+    app.hover(x + 1, y);
+    let hovered = app.render();
+    assert!(hovered.text().contains("⎇ main"), "{}", hovered.text());
     let _ = fs::remove_dir_all(&dir);
 }
