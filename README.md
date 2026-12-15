@@ -1,6 +1,12 @@
 # glade
 
-A fast, minimal terminal UI for browsing any directory or Git repository, viewing files and VS Code-style diffs, and staging/committing changes right from the terminal.
+[![CI](https://github.com/udyan-upal/glade/actions/workflows/ci.yml/badge.svg)](https://github.com/udyan-upal/glade/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
+[![Rust 1.90+](https://img.shields.io/badge/rust-1.90%2B-orange.svg)](https://www.rust-lang.org)
+
+A fast, minimal terminal UI for browsing any directory or Git repository, viewing files and VS Code-style diffs, editing files with manual save, and staging/committing changes right from the terminal.
+
+![glade terminal UI preview](assets/preview.png)
 
 Built with **Rust** + [OpenTUI](https://opentui.com/docs/bindings/rust/) (`v0.9.17`), styled with **Boxed** rounded panes and a **Tokyo Night** palette.
 
@@ -123,11 +129,27 @@ glade --version         # print version
 
 Mouse clicks are also supported across all three panes (selecting rows, switching `Changes`/`History` tabs, opening commits and commit files, clicking tree Git badges, switching `File`/`Split`/`Unified`, clicking a line to edit, staging/unstaging, and committing).
 
-## Development (startup of the contribution)
+## Development
 
 ```sh
 ./scripts/fetch-opentui.sh
-cargo test
+cargo fmt --all -- --check
 cargo clippy --all-targets -- -D warnings
+cargo test
 cargo run -- .
 ```
+
+The interactive browser reference lives in [`prototype.html`](prototype.html).
+
+## Contributing
+
+Contributions are very welcome! Please read [`CONTRIBUTING.md`](CONTRIBUTING.md) before opening an issue or pull request.
+
+- Report bugs and request features using the GitHub issue templates.
+- Follow the [Code of Conduct](CODE_OF_CONDUCT.md).
+- Report security vulnerabilities privately as described in [`SECURITY.md`](SECURITY.md).
+- By contributing, you agree that your contributions will be licensed under the MIT License.
+
+## License
+
+This project is licensed under the [MIT License](LICENSE).
