@@ -78,6 +78,10 @@ Visual reference: `prototype.html` (**Boxed** style · **Tokyo Night** theme).
   - Syntax-highlighted source (via OpenTUI `Code` + Tree-sitter or fallback plain text) with line numbers.
   - VS Code-style colored left gutter bar (`┃`) on modified/added lines.
   - Clicking/pressing `Enter` on a changed line toggles an inline **Change Peek** showing that hunk's diff (with a quick jump to Split Diff).
+- **Simple Editor (`Edit` pill / `e` / click a line):**
+  - Edit plain-text files in place with a multiline `Textarea` and syntax highlighting.
+  - Changes stay in memory and are **never auto-saved**; clicking the `Save` button writes the file to disk and refreshes Git status.
+  - `Esc` blurs/leaves the editor; unsaved changes block switching files or view modes until saved (toast: "Unsaved changes — click Save first").
 - **Guardrails:**
   - Binary detection (null-byte check in first 8 KB) and max preview size cap (`2 MB`) with a clear notice instead of freezing.
 
@@ -119,6 +123,7 @@ Visual reference: `prototype.html` (**Boxed** style · **Tokyo Night** theme).
 | `Enter` | Files / Changes / History / Viewer | Toggle folder, open file/diff, open commit or commit file, or peek hunk in File view |
 | `h` / `l` or `←` / `→` | Files / History | Collapse / expand folder, or leave a commit detail |
 | `d` | Global | Cycle viewer mode: `Split → Unified → File` |
+| `e` | Viewer (text files) | Enter the simple editor (`Edit` pill / click a line); click `Save` to write to disk |
 | `p` | Global (`.md` files) | Toggle rendered Markdown preview (`Preview` pill) |
 | `g` | Global (Git repo) | Toggle Pane `[3]` between `Changes` and `History` |
 | `Space` | Changes | Stage / unstage selected file |

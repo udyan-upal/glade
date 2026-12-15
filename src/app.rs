@@ -201,6 +201,10 @@ pub struct AppState {
     pub viewer_pinned: bool,
     /// Mode to return to when leaving the Markdown preview.
     pub preview_return_mode: Option<ViewMode>,
+    // --- Simple file editor ---
+    pub editor_active: bool,
+    pub editor_dirty: bool,
+    pub editor_focused: bool,
     // --- Changes tab controls ---
     pub change_scope: ChangeScope,
     pub change_filter: ChangeFilter,
@@ -247,6 +251,9 @@ impl AppState {
             history: HistoryState::default(),
             viewer_pinned: false,
             preview_return_mode: None,
+            editor_active: false,
+            editor_dirty: false,
+            editor_focused: false,
             change_scope: ChangeScope::Uncommitted,
             change_filter: ChangeFilter::All,
             commit_mode: CommitMode::Tracked,
@@ -551,6 +558,10 @@ impl AppState {
 
     /// Show every file in the current scope as one unified diff in Pane [2].
     pub fn open_all_diff(&mut self) {
+        if self.editor_dirty {
+            self.toast = Some("Unsaved changes — click Save first".to_string());
+            return;
+        }
         let Some(git) = &self.git else {
             return;
         };
@@ -643,6 +654,10 @@ impl AppState {
             self.tree.toggle_at(self.tree.cursor, &statuses);
             return;
         }
+        if self.editor_dirty {
+            self.toast = Some("Unsaved changes — click Save first".to_string());
+            return;
+        }
         let repo_rel = self.repo_rel_for_abs(&row.path);
         let display_rel = repo_rel.clone().unwrap_or_else(|| row.rel_path.clone());
         if let (Some(git), Some(rel)) = (&self.git, repo_rel.as_deref())
@@ -655,6 +670,10 @@ impl AppState {
 
     /// Open the changed file at `idx` in Pane [3] (Git Changes) and sync selection in Pane [1].
     pub fn open_git_change(&mut self, idx: usize) {
+        if self.editor_dirty {
+            self.toast = Some("Unsaved changes — click Save first".to_string());
+            return;
+        }
         let Some(git) = &self.git else {
             return;
         };
@@ -750,6 +769,10 @@ impl AppState {
 
     /// Open the commit at `idx` in the History list and show its first changed file in the viewer.
     pub fn open_history_commit(&mut self, idx: usize) -> bool {
+        if self.editor_dirty {
+            self.toast = Some("Unsaved changes — click Save first".to_string());
+            return false;
+        }
         if self.history.commits.is_empty() {
             return false;
         }
@@ -782,6 +805,10 @@ impl AppState {
 
     /// Show the file at `idx` from the open commit detail as a parent -> commit diff.
     pub fn open_history_file(&mut self, idx: usize) -> bool {
+        if self.editor_dirty {
+            self.toast = Some("Unsaved changes — click Save first".to_string());
+            return false;
+        }
         let Some(detail) = self.history.detail.as_ref() else {
             return false;
         };
@@ -859,12 +886,81 @@ impl AppState {
         }
     }
 
+    /// Whether the currently open viewer document can be edited as plain text.
+    pub fn can_edit_current(&self) -> bool {
+        self.viewer.as_ref().is_some_and(|doc| {
+            matches!(doc.content, FileLoadResult::Text(_)) && !doc.abs_path.is_dir()
+        })
+    }
+
+    /// Enter the simple file editor for the current text document.
+    pub fn start_editing(&mut self) -> bool {
+        if !self.can_edit_current() {
+            self.toast = Some("This file cannot be edited".to_string());
+            return false;
+        }
+        if let Some(doc) = self.viewer.as_mut() {
+            doc.mode = ViewMode::File;
+            doc.peek_hunk_id = None;
+        }
+        self.preview_return_mode = None;
+        self.editor_active = true;
+        self.editor_dirty = false;
+        self.editor_focused = true;
+        self.focus = FocusPane::Viewer;
+        true
+    }
+
+    /// Save the editor buffer to disk. Only called from the explicit Save button.
+    pub fn save_editor(&mut self, text: &str) -> bool {
+        let Some(doc) = self.viewer.as_ref() else {
+            return false;
+        };
+        if !matches!(doc.content, FileLoadResult::Text(_)) || doc.abs_path.is_dir() {
+            self.toast = Some("This file cannot be edited".to_string());
+            return false;
+        }
+        let abs_path = doc.abs_path.clone();
+        let rel_path = doc.rel_path.clone();
+        if let Err(err) = std::fs::write(&abs_path, text) {
+            self.toast = Some(format!("save failed: {err}"));
+            return false;
+        }
+        self.editor_dirty = false;
+        if let Some(doc) = self.viewer.as_mut() {
+            doc.content = FileLoadResult::Text(text.to_string());
+        }
+        self.refresh_git_and_viewer();
+        self.toast = Some(format!("saved {rel_path}"));
+        true
+    }
+
+    /// Leave edit mode when there are no unsaved changes.
+    pub fn exit_editing(&mut self) -> bool {
+        if self.editor_dirty {
+            self.toast = Some("Unsaved changes — click Save first".to_string());
+            return false;
+        }
+        self.editor_active = false;
+        self.editor_focused = false;
+        self.refresh_git_and_viewer();
+        true
+    }
+
     /// Explicitly switch viewer mode. Shows a toast if a mode is unavailable for the file.
     pub fn set_view_mode(&mut self, mode: ViewMode) {
         let Some(doc) = self.viewer.as_ref() else {
             self.toast = Some("No file selected".to_string());
             return;
         };
+        if self.editor_dirty {
+            self.toast = Some("Unsaved changes — click Save first".to_string());
+            return;
+        }
+        if self.editor_active {
+            self.editor_active = false;
+            self.editor_focused = false;
+        }
         let is_markdown = is_markdown_path(&doc.rel_path);
         let has_text = matches!(doc.content, FileLoadResult::Text(_));
         let has_diff = doc.diff.is_some();
@@ -916,6 +1012,10 @@ impl AppState {
 
     /// Cycle viewer mode: `SplitDiff -> UnifiedDiff -> File -> SplitDiff`.
     pub fn cycle_view_mode(&mut self) {
+        if self.editor_dirty {
+            self.toast = Some("Unsaved changes — click Save first".to_string());
+            return;
+        }
         let Some(doc) = &self.viewer else {
             self.toast = Some("No file selected".to_string());
             return;
@@ -1212,7 +1312,8 @@ impl AppState {
 
     fn reload_viewer(&mut self) {
         // A pinned viewer shows a commit diff; background refresh must not replace it.
-        if self.viewer_pinned {
+        // Never overwrite the live editor buffer during a refresh.
+        if self.viewer_pinned || self.editor_active || self.editor_dirty || self.editor_focused {
             return;
         }
         let Some(existing) = self.viewer.clone() else {
@@ -1314,6 +1415,9 @@ impl AppState {
         self.viewer_pinned = false;
         if preserve.is_none() {
             self.preview_return_mode = None;
+            self.editor_active = false;
+            self.editor_dirty = false;
+            self.editor_focused = false;
         }
         let status = repo_rel
             .as_deref()

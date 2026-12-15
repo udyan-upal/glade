@@ -39,6 +39,8 @@ impl UiController {
             &statuses,
             state.focus == FocusPane::Files,
         );
+        self.viewer
+            .set_editor_state(state.editor_active, state.editor_dirty);
         self.viewer.render(
             &self.app,
             state.viewer.as_ref(),
@@ -149,12 +151,14 @@ impl UiController {
         let should_blur = {
             let mut state = self.state.borrow_mut();
             let was_commit = state.commit_focused;
-            if state.focus == pane && !was_commit {
+            let was_editor = state.editor_focused;
+            if state.focus == pane && !was_commit && !was_editor {
                 return;
             }
             state.focus = pane;
             state.commit_focused = false;
-            was_commit
+            state.editor_focused = false;
+            was_commit || was_editor
         };
         if should_blur {
             self.app.blur();
@@ -162,7 +166,57 @@ impl UiController {
         self.render_all();
     }
 
+    fn start_editing(&self) {
+        let can_focus = {
+            let mut state = self.state.borrow_mut();
+            if state.editor_active {
+                state.editor_focused = true;
+                state.focus = FocusPane::Viewer;
+                true
+            } else {
+                let started = state.start_editing();
+                if started {
+                    state.editor_focused = true;
+                    state.focus = FocusPane::Viewer;
+                }
+                started
+            }
+        };
+        self.render_all();
+        if can_focus {
+            self.viewer.focus_editor();
+        }
+    }
+
     fn handle_key(&self, cx: &mut Cx<'_>, key: &KeyEvent) {
+        let in_editor = {
+            let state = self.state.borrow();
+            state.editor_focused || self.viewer.is_editor_focused()
+        };
+        if in_editor {
+            if key.matches("ctrl+c") {
+                cx.quit();
+                cx.stop_propagation();
+                cx.prevent_default();
+                return;
+            }
+            if key.matches("esc") {
+                self.state.borrow_mut().editor_focused = false;
+                self.app.blur();
+                self.render_all();
+                cx.stop_propagation();
+                cx.prevent_default();
+                return;
+            }
+            if key.matches("tab") || key.matches("shift+tab") {
+                cx.stop_propagation();
+                cx.prevent_default();
+                return;
+            }
+            // Let all other keys reach the editor Textarea.
+            return;
+        }
+
         let in_commit = {
             let state = self.state.borrow();
             state.commit_focused || self.git_changes.is_commit_input_focused()
@@ -262,16 +316,27 @@ impl UiController {
             return;
         }
 
+        if key.matches("e") {
+            self.start_editing();
+            cx.stop_propagation();
+            cx.prevent_default();
+            return;
+        }
+
         if key.matches("d") {
-            let mode_changed = {
+            let (mode_changed, editor_exited) = {
                 let mut state = self.state.borrow_mut();
                 let before = state.viewer.as_ref().map(|v| v.mode);
+                let was_editing = state.editor_active;
                 state.cycle_view_mode();
                 let after = state.viewer.as_ref().map(|v| v.mode);
-                before != after
+                (before != after, was_editing && !state.editor_active)
             };
             if mode_changed {
                 self.viewer.reset_scroll();
+            }
+            if editor_exited {
+                self.app.blur();
             }
             self.render_all();
             cx.stop_propagation();
@@ -280,17 +345,21 @@ impl UiController {
         }
 
         if key.matches("p") {
-            let is_markdown = {
+            let (is_markdown, editor_exited) = {
                 let mut state = self.state.borrow_mut();
                 let is_markdown = state
                     .viewer
                     .as_ref()
                     .is_some_and(|doc| is_markdown_path(&doc.rel_path));
+                let was_editing = state.editor_active;
                 if is_markdown {
                     state.set_view_mode(ViewMode::Preview);
                 }
-                is_markdown
+                (is_markdown, was_editing && !state.editor_active)
             };
+            if editor_exited {
+                self.app.blur();
+            }
             if is_markdown {
                 self.viewer.reset_scroll();
                 self.render_all();
@@ -357,15 +426,28 @@ impl UiController {
             if had_peek {
                 self.render_all();
             } else {
-                let on_history_detail = {
-                    let state = self.state.borrow();
-                    state.focus == FocusPane::GitChanges
-                        && state.right_tab == RightTab::History
-                        && state.history.view == HistoryView::Detail
+                let had_editor = {
+                    let mut state = self.state.borrow_mut();
+                    if state.editor_active {
+                        state.exit_editing();
+                        true
+                    } else {
+                        false
+                    }
                 };
-                if on_history_detail {
-                    self.state.borrow_mut().history_back();
+                if had_editor {
                     self.render_all();
+                } else {
+                    let on_history_detail = {
+                        let state = self.state.borrow();
+                        state.focus == FocusPane::GitChanges
+                            && state.right_tab == RightTab::History
+                            && state.history.view == HistoryView::Detail
+                    };
+                    if on_history_detail {
+                        self.state.borrow_mut().history_back();
+                        self.render_all();
+                    }
                 }
             }
             cx.stop_propagation();
@@ -648,6 +730,10 @@ pub fn mount(app: &App, state: AppState) {
         let w_focus_viewer = weak.clone();
         let w_mode_viewer = weak.clone();
         let w_peek_viewer = weak.clone();
+        let w_edit_viewer = weak.clone();
+        let w_save_editor = weak.clone();
+        let w_editor_dirty = weak.clone();
+        let w_editor_focus = weak.clone();
         let viewer = ViewerPane::new(
             app,
             ViewerCallbacks {
@@ -658,7 +744,15 @@ pub fn mount(app: &App, state: AppState) {
                 }),
                 on_mode_change: Rc::new(move |mode: ViewMode| {
                     if let Some(ctrl) = w_mode_viewer.upgrade() {
-                        ctrl.state.borrow_mut().set_view_mode(mode);
+                        let editor_exited = {
+                            let mut state = ctrl.state.borrow_mut();
+                            let was_editing = state.editor_active;
+                            state.set_view_mode(mode);
+                            was_editing && !state.editor_active
+                        };
+                        if editor_exited {
+                            ctrl.app.blur();
+                        }
                         ctrl.viewer.reset_scroll();
                         ctrl.render_all();
                     }
@@ -667,6 +761,49 @@ pub fn mount(app: &App, state: AppState) {
                     if let Some(ctrl) = w_peek_viewer.upgrade() {
                         ctrl.state.borrow_mut().toggle_peek_hunk(hunk_id);
                         ctrl.render_all();
+                    }
+                }),
+                on_edit_request: Rc::new(move || {
+                    if let Some(ctrl) = w_edit_viewer.upgrade() {
+                        ctrl.start_editing();
+                    }
+                }),
+                on_save_editor: Rc::new(move |text: String| {
+                    if let Some(ctrl) = w_save_editor.upgrade() {
+                        let saved = ctrl.state.borrow_mut().save_editor(&text);
+                        if saved {
+                            ctrl.viewer.mark_editor_saved(&text);
+                        }
+                        ctrl.render_all();
+                    }
+                }),
+                on_editor_dirty_change: Rc::new(move |dirty: bool| {
+                    if let Some(ctrl) = w_editor_dirty.upgrade() {
+                        let changed = {
+                            let mut state = ctrl.state.borrow_mut();
+                            let changed = state.editor_dirty != dirty;
+                            state.editor_dirty = dirty;
+                            changed
+                        };
+                        if changed {
+                            ctrl.render_all();
+                        }
+                    }
+                }),
+                on_editor_focus_change: Rc::new(move |focused: bool| {
+                    if let Some(ctrl) = w_editor_focus.upgrade() {
+                        let changed = {
+                            let mut state = ctrl.state.borrow_mut();
+                            let changed = state.editor_focused != focused;
+                            if focused {
+                                state.focus = FocusPane::Viewer;
+                            }
+                            state.editor_focused = focused;
+                            changed
+                        };
+                        if changed {
+                            ctrl.render_all();
+                        }
                     }
                 }),
             },

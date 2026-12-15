@@ -28,6 +28,7 @@ Built with **Rust** + [OpenTUI](https://opentui.com/docs/bindings/rust/) (`v0.9.
   - **Split Diff:** VS Code-style side-by-side view (`HEAD` vs Working Tree) with aligned lines, red/green gutters, spacer cells, and inline word-level highlights.
   - **Unified Diff:** Compact inline diff with `@@` hunk headers and old/new line numbers. This is the default view when you open a modified file (press `d` to cycle).
   - **File View:** Tree-sitter syntax highlighting, line numbers, VS Code-style colored git gutter bars, and click/`Enter` inline hunk peeks.
+  - **Simple Editor:** click the `Edit` pill, press `e`, or click a line in File view to edit the file in place with syntax highlighting. Changes are kept in memory until you click the **`Save`** button — there is no auto-save. `Esc` blurs/leaves the editor, and unsaved changes block switching files or modes until saved.
   - **Markdown Preview:** `.md` files show a `Preview` pill in the viewer header; click it or press `p` to render headings, lists, task boxes, tables, links, and syntax-highlighted fenced code. Click again to return to the previous view.
   - Safe guardrails for binary files and files larger than 2 MiB.
 - **`[3]` Changes, History & Commit:**
@@ -109,6 +110,7 @@ glade --version         # print version
 | `Enter` | Files / Changes / History / Viewer | Toggle folder, open file/diff, open commit or commit file, or toggle hunk peek in File view |
 | `h` / `l` or `←` / `→` | Files / History | Collapse / expand folder, or leave a commit detail |
 | `d` | Global | Cycle Viewer mode (`Split` → `Unified` → `File`) |
+| `e` | Viewer (text files) | Enter the simple editor (same as clicking the `Edit` pill or a line in File view); click `Save` to write |
 | `p` | Global (`.md` files) | Toggle rendered Markdown preview (same as clicking the `Preview` pill) |
 | `g` | Global (Git repo) | Toggle Pane `[3]` between `Changes` and `History` (focuses Pane `[3]`) |
 | `Space` | Changes | Stage / unstage selected file |
@@ -121,7 +123,7 @@ glade --version         # print version
 
 Mouse clicks are also supported across all three panes (selecting rows, switching `Changes`/`History` tabs, opening commits and commit files, clicking tree Git badges, switching `File`/`Split`/`Unified`, peeking hunks, staging/unstaging, and committing).
 
-## Development
+## Development (startup of the contribution)
 
 ```sh
 ./scripts/fetch-opentui.sh

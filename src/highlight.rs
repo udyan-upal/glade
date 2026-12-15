@@ -233,7 +233,7 @@ fn highlight_styled_lines(rel_path: &str, text: &str) -> Option<Vec<Vec<StyledPi
 // 1. OpenTUI Tree-sitter
 // ---------------------------------------------------------------------------
 
-fn tokyo_ts_theme() -> &'static SyntaxTheme {
+pub(crate) fn tokyo_ts_theme() -> &'static SyntaxTheme {
     static THEME: OnceLock<SyntaxTheme> = OnceLock::new();
     THEME.get_or_init(|| {
         let fg = |hex: u32| Style::new().fg(Color::hex(hex));

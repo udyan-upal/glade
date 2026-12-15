@@ -11,6 +11,7 @@ use opentui::prelude::*;
 use opentui::widget::MarkdownColors;
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
+use std::path::PathBuf;
 use std::rc::Rc;
 
 const EMPTY_FILL_WIDTH: usize = 120;
@@ -20,6 +21,10 @@ pub struct ViewerCallbacks {
     pub on_focus: Rc<dyn Fn()>,
     pub on_mode_change: Rc<dyn Fn(ViewMode)>,
     pub on_peek_toggle: Rc<dyn Fn(Option<usize>)>,
+    pub on_edit_request: Rc<dyn Fn()>,
+    pub on_save_editor: Rc<dyn Fn(String)>,
+    pub on_editor_dirty_change: Rc<dyn Fn(bool)>,
+    pub on_editor_focus_change: Rc<dyn Fn(bool)>,
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -27,16 +32,18 @@ struct BodySnapshot {
     rel_path: String,
     mode: ViewMode,
     peek_hunk_id: Option<usize>,
+    editing: bool,
     content: FileLoadResult,
     diff: Option<DiffData>,
 }
 
 impl BodySnapshot {
-    fn from_doc(doc: &ViewerDocument) -> Self {
+    fn from_doc(doc: &ViewerDocument, editing: bool) -> Self {
         Self {
             rel_path: doc.rel_path.clone(),
             mode: effective_mode(doc),
             peek_hunk_id: doc.peek_hunk_id,
+            editing,
             content: doc.content.clone(),
             diff: doc.diff.clone(),
         }
@@ -50,13 +57,21 @@ pub struct ViewerPane {
     pill_file: Text,
     pill_split: Text,
     pill_unified: Text,
+    pill_edit: Text,
     pill_preview: Text,
     sub_header: View,
+    editor_host: View,
+    editor: Textarea,
     scroll_box: ScrollBox,
     callbacks: ViewerCallbacks,
     has_doc: Rc<Cell<bool>>,
     has_diff: Rc<Cell<bool>>,
     preview_available: Rc<Cell<bool>>,
+    editable: Rc<Cell<bool>>,
+    editing: Cell<bool>,
+    editor_dirty: Rc<Cell<bool>>,
+    editor_loaded_path: RefCell<Option<PathBuf>>,
+    editor_saved_text: Rc<RefCell<String>>,
     rendered_body: RefCell<Option<Option<BodySnapshot>>>,
 }
 
@@ -94,6 +109,12 @@ impl ViewerPane {
             .bg(theme::BG)
             .selectable(false)
             .mouse_pointer(MousePointer::POINTER);
+        let pill_edit = Text::new(app, " Edit ")
+            .fg(theme::DIM)
+            .bg(theme::BG)
+            .selectable(false)
+            .visible(false)
+            .mouse_pointer(MousePointer::POINTER);
 
         let pill_preview = Text::new(app, " Preview ")
             .fg(theme::DIM)
@@ -113,6 +134,7 @@ impl ViewerPane {
             .child(&pill_file)
             .child(&pill_split)
             .child(&pill_unified)
+            .child(&pill_edit)
             .child(&pill_preview);
 
         let header = View::new(app)
@@ -135,6 +157,26 @@ impl ViewerPane {
             .bg(theme::SURFACE)
             .visible(false);
 
+        let editor = Textarea::new(app)
+            .colors(theme::FG, theme::BG)
+            .focused_colors(theme::FG, theme::BG)
+            .cursor_color(theme::ACCENT)
+            .wrap(WrapMode::None)
+            .tab_width(4)
+            .grow(1.0)
+            .width(Length::percent(100.0))
+            .height(Length::percent(100.0));
+        let editor_host = View::new(app)
+            .column()
+            .grow(1.0)
+            .width(Length::percent(100.0))
+            .min_height(0)
+            .padding_x(1)
+            .bg(theme::BG)
+            .overflow(Overflow::Hidden)
+            .visible(false)
+            .child(&editor);
+
         let scroll_box = ScrollBox::new(app)
             .grow(1.0)
             .width(Length::percent(100.0))
@@ -144,10 +186,14 @@ impl ViewerPane {
 
         container.add(&header);
         container.add(&sub_header);
+        container.add(&editor_host);
         container.add(&scroll_box);
 
         let has_doc = Rc::new(Cell::new(false));
         let has_diff = Rc::new(Cell::new(false));
+        let editable = Rc::new(Cell::new(false));
+        let editor_dirty = Rc::new(Cell::new(false));
+        let editor_saved_text = Rc::new(RefCell::new(String::new()));
 
         // Focus Pane [2] on any mouse press inside the container.
         {
@@ -189,6 +235,17 @@ impl ViewerPane {
                 }
             });
         }
+        {
+            let on_edit = Rc::clone(&callbacks.on_edit_request);
+            let has_doc_flag = Rc::clone(&has_doc);
+            let editable_flag = Rc::clone(&editable);
+            pill_edit.on_click(move |_cx, _ev| {
+                if has_doc_flag.get() && editable_flag.get() {
+                    (on_edit)();
+                }
+            });
+        }
+
         let preview_available = Rc::new(Cell::new(false));
         {
             let on_mode = Rc::clone(&callbacks.on_mode_change);
@@ -200,6 +257,24 @@ impl ViewerPane {
                 }
             });
         }
+        {
+            let saved_for_change = Rc::clone(&editor_saved_text);
+            let dirty_for_change = Rc::clone(&editor_dirty);
+            let on_dirty = Rc::clone(&callbacks.on_editor_dirty_change);
+            editor.on_change(move |_cx, text| {
+                let dirty = *saved_for_change.borrow() != text;
+                if dirty != dirty_for_change.get() {
+                    dirty_for_change.set(dirty);
+                    (on_dirty)(dirty);
+                }
+            });
+        }
+        {
+            let on_focus_editor = Rc::clone(&callbacks.on_editor_focus_change);
+            editor.on_focus(move |_cx, focused| {
+                (on_focus_editor)(focused);
+            });
+        }
 
         Self {
             container,
@@ -207,15 +282,46 @@ impl ViewerPane {
             pill_file,
             pill_split,
             pill_unified,
+            pill_edit,
             pill_preview,
             sub_header,
+            editor_host,
+            editor,
             scroll_box,
             callbacks,
             has_doc,
             has_diff,
             preview_available,
+            editable,
+            editing: Cell::new(false),
+            editor_dirty,
+            editor_loaded_path: RefCell::new(None),
+            editor_saved_text,
             rendered_body: RefCell::new(None),
         }
+    }
+
+    /// Reflect the app-level editor state before rendering.
+    pub fn set_editor_state(&self, editing: bool, dirty: bool) {
+        self.editing.set(editing);
+        self.editor_dirty.set(dirty);
+    }
+
+    pub fn focus_editor(&self) {
+        self.editor.focus();
+    }
+
+    pub fn is_editor_focused(&self) -> bool {
+        self.editor.is_focused()
+    }
+
+    pub fn mark_editor_saved(&self, text: &str) {
+        *self.editor_saved_text.borrow_mut() = text.to_string();
+        self.editor_dirty.set(false);
+    }
+
+    pub fn editor_text(&self) -> String {
+        self.editor.text()
     }
 
     pub fn render(&self, app: &App, doc: Option<&ViewerDocument>, active: bool) {
@@ -230,14 +336,26 @@ impl ViewerPane {
         let preview_available = doc.is_some_and(|d| {
             is_markdown_path(&d.rel_path) && matches!(d.content, FileLoadResult::Text(_))
         });
+        let editable = doc.is_some_and(is_editable_doc);
+        let editing = self.editing.get() && editable;
         self.has_doc.set(has_doc);
         self.has_diff.set(has_diff);
         self.preview_available.set(preview_available);
+        self.editable.set(editable);
+
+        if editing && let Some(doc) = doc {
+            self.sync_editor_document(doc);
+        } else if self.editor_loaded_path.borrow().is_some() {
+            *self.editor_loaded_path.borrow_mut() = None;
+        }
+        self.editor_host.visible(editing);
+        self.scroll_box.visible(!editing);
 
         self.render_header(doc, active);
-        self.render_pills(doc);
+        self.render_pills(doc, editing);
+        self.render_sub_header(app, doc, editing);
 
-        let next_snapshot = doc.map(BodySnapshot::from_doc);
+        let next_snapshot = doc.map(|d| BodySnapshot::from_doc(d, editing));
         let unchanged = self
             .rendered_body
             .borrow()
@@ -248,8 +366,31 @@ impl ViewerPane {
         }
         *self.rendered_body.borrow_mut() = Some(next_snapshot);
 
-        self.render_sub_header(app, doc);
-        self.render_body(app, doc);
+        if !editing {
+            self.render_body(app, doc);
+        }
+    }
+
+    fn sync_editor_document(&self, doc: &ViewerDocument) {
+        let FileLoadResult::Text(text) = &doc.content else {
+            return;
+        };
+        let path_changed = self
+            .editor_loaded_path
+            .borrow()
+            .as_ref()
+            .is_none_or(|p| p != &doc.abs_path);
+        if !path_changed {
+            return;
+        }
+        self.editor.set_text(text);
+        self.editor.set_cursor_offset(0);
+        self.editor.filetype(Some(doc.rel_path.as_str()));
+        self.editor
+            .syntax_theme(std::sync::Arc::new(highlight::tokyo_ts_theme().clone()));
+        *self.editor_saved_text.borrow_mut() = text.clone();
+        self.editor_dirty.set(false);
+        *self.editor_loaded_path.borrow_mut() = Some(doc.abs_path.clone());
     }
 
     pub fn scroll_lines(&self, delta: i32) {
@@ -323,15 +464,20 @@ impl ViewerPane {
         self.title_text.set_text(spans);
     }
 
-    fn render_pills(&self, doc: Option<&ViewerDocument>) {
+    fn render_pills(&self, doc: Option<&ViewerDocument>, editing: bool) {
         let mode = doc.map(effective_mode);
         let can_diff = doc.is_some_and(|d| d.diff.is_some());
         let has_doc = doc.is_some();
+        let editable = doc.is_some_and(is_editable_doc);
         let preview_available = doc.is_some_and(|d| {
             is_markdown_path(&d.rel_path) && matches!(d.content, FileLoadResult::Text(_))
         });
 
-        style_pill(&self.pill_file, mode == Some(ViewMode::File), has_doc);
+        style_pill(
+            &self.pill_file,
+            mode == Some(ViewMode::File) && !editing,
+            has_doc,
+        );
         style_pill(
             &self.pill_split,
             mode == Some(ViewMode::SplitDiff),
@@ -342,6 +488,8 @@ impl ViewerPane {
             mode == Some(ViewMode::UnifiedDiff),
             can_diff,
         );
+        style_pill(&self.pill_edit, editing, editable);
+        self.pill_edit.visible(editable);
         style_pill(
             &self.pill_preview,
             mode == Some(ViewMode::Preview),
@@ -350,7 +498,7 @@ impl ViewerPane {
         self.pill_preview.visible(preview_available);
     }
 
-    fn render_sub_header(&self, app: &App, doc: Option<&ViewerDocument>) {
+    fn render_sub_header(&self, app: &App, doc: Option<&ViewerDocument>, editing: bool) {
         self.sub_header.clear();
 
         let Some(doc) = doc else {
@@ -368,6 +516,55 @@ impl ViewerPane {
         }
 
         self.sub_header.visible(true);
+        if editing {
+            let dirty = self.editor_dirty.get();
+            let msg = if dirty {
+                "● Unsaved changes · click Save to write"
+            } else {
+                "Editing · click Save to write changes"
+            };
+            let msg_color = if dirty { theme::GIT_MOD } else { theme::MUTED };
+            let save_label = if dirty {
+                " Save ".fg(theme::ACCENT_FG).bg(theme::ACCENT).bold()
+            } else {
+                " Save ".fg(theme::MUTED).bg(theme::SURFACE).bold()
+            };
+            let save_btn = Text::new(app, save_label)
+                .selectable(false)
+                .mouse_pointer(MousePointer::POINTER);
+            let editor_for_save = self.editor.clone();
+            let on_save = Rc::clone(&self.callbacks.on_save_editor);
+            save_btn.on_click(move |cx, _ev| {
+                cx.stop_propagation();
+                on_save(editor_for_save.text());
+            });
+            save_btn.on_mouse(move |cx, event| {
+                if matches!(event.kind, MouseEventKind::Down(MouseButton::Left)) {
+                    cx.stop_propagation();
+                }
+            });
+            let row = View::new(app)
+                .row()
+                .width(Length::percent(100.0))
+                .height(1)
+                .padding_x(1)
+                .gap(1)
+                .justify(Justify::SpaceBetween)
+                .align_items(Align::Center)
+                .overflow(Overflow::Hidden)
+                .child(
+                    &Text::new(app, msg)
+                        .fg(msg_color)
+                        .grow(1.0)
+                        .shrink(1.0)
+                        .min_width(0)
+                        .wrap(WrapMode::None)
+                        .truncate(true),
+                )
+                .child(&save_btn);
+            self.sub_header.add(&row);
+            return;
+        }
         match (effective_mode(doc), doc.diff.as_ref()) {
             (ViewMode::SplitDiff, Some(diff)) => {
                 let left_col = View::new(app)
@@ -461,11 +658,24 @@ impl ViewerPane {
                 );
             }
             _ => {
+                let editable = is_editable_doc(doc);
                 let (msg, show_count) = if doc.abs_path.is_dir() {
                     ("Combined diff · read-only snapshot · r to refresh", false)
                 } else if doc.diff.is_some() {
+                    if editable {
+                        (
+                            "Git gutter active · click changed line to peek · click line or e to edit",
+                            true,
+                        )
+                    } else {
+                        (
+                            "Git gutter active · click changed line to peek · [d] switch",
+                            true,
+                        )
+                    }
+                } else if editable {
                     (
-                        "Git gutter active · click changed line to peek · [d] switch",
+                        "Clean file · no uncommitted changes · click line or e to edit",
                         true,
                     )
                 } else {
@@ -785,6 +995,13 @@ impl ViewerPane {
                         };
                         (on_peek)(next);
                     });
+            } else if is_editable_doc(doc) {
+                let on_edit = Rc::clone(&self.callbacks.on_edit_request);
+                line_row
+                    .mouse_pointer(MousePointer::POINTER)
+                    .on_click(move |_cx, _ev| {
+                        (on_edit)();
+                    });
             }
 
             self.scroll_box.add(&line_row);
@@ -895,6 +1112,10 @@ impl ViewerPane {
 
         peek_box
     }
+}
+
+fn is_editable_doc(doc: &ViewerDocument) -> bool {
+    matches!(doc.content, FileLoadResult::Text(_)) && !doc.abs_path.is_dir()
 }
 
 fn effective_mode(doc: &ViewerDocument) -> ViewMode {
@@ -1222,6 +1443,10 @@ mod tests {
                 on_focus: Rc::new(move || rec_focus.borrow_mut().focus_count += 1),
                 on_mode_change: Rc::new(move |mode| rec_mode.borrow_mut().modes.push(mode)),
                 on_peek_toggle: Rc::new(move |hunk| rec_peek.borrow_mut().peeks.push(hunk)),
+                on_edit_request: Rc::new(|| {}),
+                on_save_editor: Rc::new(|_| {}),
+                on_editor_dirty_change: Rc::new(|_| {}),
+                on_editor_focus_change: Rc::new(|_| {}),
             },
         );
         app.root().add(&pane.container);
