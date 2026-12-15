@@ -156,7 +156,8 @@ fn scope_filter_and_stage_all_controls() {
     let initial = app.text();
     assert!(initial.contains("Changes (3)"), "{initial}");
     assert!(initial.contains("Uncommitted"), "{initial}");
-    assert!(initial.contains("Tracked  2"), "{initial}");
+    assert!(initial.contains("Staged  1"), "{initial}");
+    assert!(initial.contains("Tracked  1"), "{initial}");
     assert!(initial.contains("Untracked  1"), "{initial}");
 
     // Scope dropdown -> Staged (nothing staged fully yet, but the partial file is in scope).
@@ -247,16 +248,44 @@ fn group_and_file_stage_buttons_stage() {
     let dir = seeded_repo("stage_buttons");
     let app = mount_repo(&dir);
 
-    // Clicking the Untracked group + button stages only the untracked file.
+    // Clicking the Untracked group + button stages only the untracked file,
+    // which moves it into the Staged group.
     click_glyph(&app, "Untracked  1", "+");
     let after = app.text();
     assert!(
-        after.contains("Tracked  3") && !after.contains("Untracked  1"),
-        "group + should add the untracked file to Tracked:\n{after}"
+        after.contains("Staged  2")
+            && after.contains("Tracked  1")
+            && !after.contains("Untracked  1"),
+        "group + should move the untracked file into Staged:\n{after}"
     );
 
     // Clicking a row + button stages that file (lib.rs is unstaged tracked).
     click_glyph(&app, "lib.rs", "+");
+    assert_row_action(&app, "lib.rs", "−");
+    assert!(app.text().contains("Staged  3"), "{}", app.text());
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn staged_group_lists_and_collapses_staged_files() {
+    let dir = seeded_repo("staged_group");
+    let app = mount_repo(&dir);
+
+    let initial = app.text();
+    assert!(initial.contains("Staged  1"), "{initial}");
+
+    // Collapsing the Staged group hides its files; expanding shows them again.
+    click(&app, "Staged  1");
+    let collapsed = app.text();
+    assert!(collapsed.contains("▸ Staged  1"), "{collapsed}");
+    click(&app, "Staged  1");
+    let expanded = app.text();
+    assert!(expanded.contains("▾ Staged  1"), "{expanded}");
+
+    // A newly staged file joins the Staged group with an unstaged (−) action.
+    click_glyph(&app, "lib.rs", "+");
+    assert!(app.text().contains("Staged  2"), "{}", app.text());
     assert_row_action(&app, "lib.rs", "−");
 
     let _ = fs::remove_dir_all(&dir);

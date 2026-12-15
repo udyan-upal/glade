@@ -324,6 +324,23 @@ impl ViewerPane {
         self.editor.text()
     }
 
+    /// Insert four spaces at the cursor (Tab in the simple editor).
+    pub fn editor_insert_tab(&self) {
+        self.editor.insert("    ");
+    }
+
+    /// Insert a newline carrying over the current line's leading indentation.
+    pub fn editor_insert_newline(&self) {
+        let text = self.editor.text();
+        let (row, _col) = self.editor.cursor();
+        let line = text.split('\n').nth(row as usize).unwrap_or("");
+        let indent: String = line
+            .chars()
+            .take_while(|c| *c == ' ' || *c == '\t')
+            .collect();
+        self.editor.insert(format!("\n{indent}"));
+    }
+
     pub fn render(&self, app: &App, doc: Option<&ViewerDocument>, active: bool) {
         self.container.border_color(if active {
             theme::BORDER_ACTIVE
@@ -519,9 +536,9 @@ impl ViewerPane {
         if editing {
             let dirty = self.editor_dirty.get();
             let msg = if dirty {
-                "● Unsaved changes · click Save to write"
+                "● Unsaved changes · click Save to write · Esc to discard"
             } else {
-                "Editing · click Save to write changes"
+                "Editing · click Save to write changes · Esc to exit"
             };
             let msg_color = if dirty { theme::GIT_MOD } else { theme::MUTED };
             let save_label = if dirty {

@@ -47,6 +47,7 @@ pub struct GitChangesCallbacks {
     pub on_view_diff: Rc<dyn Fn()>,
     pub on_set_group_staged: Rc<dyn Fn(bool, bool)>,
     pub on_toggle_group_collapsed: Rc<dyn Fn(bool)>,
+    pub on_toggle_staged_collapsed: Rc<dyn Fn()>,
     pub on_push: Rc<dyn Fn(bool)>,
     pub on_commit_mode_change: Rc<dyn Fn(CommitMode)>,
     pub on_toggle_commit_expanded: Rc<dyn Fn()>,
@@ -62,6 +63,7 @@ pub struct GitChangesRender<'a> {
     pub right_tab: RightTab,
     pub history: &'a HistoryState,
     pub rows: &'a [ChangeRow],
+    pub staged_count: usize,
     pub tracked_count: usize,
     pub untracked_count: usize,
     pub totals: (usize, usize),
@@ -70,8 +72,16 @@ pub struct GitChangesRender<'a> {
     pub commit_mode: CommitMode,
     pub open_menu: Option<RightMenu>,
     pub commit_expanded: bool,
+    pub staged_collapsed: bool,
     pub tracked_collapsed: bool,
     pub untracked_collapsed: bool,
+}
+
+#[derive(Clone, Copy)]
+enum GroupKind {
+    Staged,
+    Tracked,
+    Untracked,
 }
 
 /// Persistent widget handle for Pane [3] (Changes / History + Commit box).
@@ -1129,17 +1139,52 @@ impl GitChangesPane {
             return;
         }
 
-        let tracked_rows: Vec<&ChangeRow> = view.rows.iter().filter(|row| row.tracked).collect();
-        let untracked_rows: Vec<&ChangeRow> = view.rows.iter().filter(|row| !row.tracked).collect();
+        let staged_rows: Vec<&ChangeRow> = view.rows.iter().filter(|row| row.staged).collect();
+        let tracked_rows: Vec<&ChangeRow> = view
+            .rows
+            .iter()
+            .filter(|row| !row.staged && row.tracked)
+            .collect();
+        let untracked_rows: Vec<&ChangeRow> = view
+            .rows
+            .iter()
+            .filter(|row| !row.staged && !row.tracked)
+            .collect();
 
         let mut cursor_visual_row = 0usize;
         let mut visual_row = 0usize;
         let mut visible_idx = 0usize;
 
+        if view.staged_count > 0 {
+            let header = self.build_group_header(
+                app,
+                GroupKind::Staged,
+                view.staged_count,
+                &staged_rows,
+                view.staged_collapsed,
+            );
+            self.scroll.add(&header);
+            visual_row += 1;
+
+            if !view.staged_collapsed {
+                for row in &staged_rows {
+                    let selected = visible_idx == view.git_cursor;
+                    if selected {
+                        cursor_visual_row = visual_row;
+                    }
+                    let row_view =
+                        self.build_change_row(app, visible_idx, row, selected, view.active);
+                    self.scroll.add(&row_view);
+                    visual_row += 1;
+                    visible_idx += 1;
+                }
+            }
+        }
+
         if view.tracked_count > 0 {
             let header = self.build_group_header(
                 app,
-                true,
+                GroupKind::Tracked,
                 view.tracked_count,
                 &tracked_rows,
                 view.tracked_collapsed,
@@ -1165,7 +1210,7 @@ impl GitChangesPane {
         if view.untracked_count > 0 {
             let header = self.build_group_header(
                 app,
-                false,
+                GroupKind::Untracked,
                 view.untracked_count,
                 &untracked_rows,
                 view.untracked_collapsed,
@@ -1343,25 +1388,22 @@ impl GitChangesPane {
     fn build_group_header(
         &self,
         app: &App,
-        tracked: bool,
+        kind: GroupKind,
         count: usize,
-        rows: &[&ChangeRow],
+        _rows: &[&ChangeRow],
         collapsed: bool,
     ) -> View {
-        let staged_count = rows
-            .iter()
-            .filter(|row| row.staged && !row.partially_staged)
-            .count();
-        let all_staged = staged_count == rows.len();
-        let next_stage = !all_staged;
-        let (action_glyph, action_color) = if all_staged {
-            ("−", theme::MUTED)
-        } else {
-            ("+", theme::GIT_ADD)
+        let (action_glyph, action_color) = match kind {
+            GroupKind::Staged => ("−", theme::MUTED),
+            GroupKind::Tracked | GroupKind::Untracked => ("+", theme::GIT_ADD),
         };
 
         let chevron = if collapsed { "▸" } else { "▾" };
-        let name = if tracked { "Tracked" } else { "Untracked" };
+        let name = match kind {
+            GroupKind::Staged => "Staged",
+            GroupKind::Tracked => "Tracked",
+            GroupKind::Untracked => "Untracked",
+        };
         let label = Text::new(
             app,
             vec![
@@ -1385,10 +1427,16 @@ impl GitChangesPane {
 
         let on_focus_check = Rc::clone(&self.callbacks.on_focus);
         let on_set_group = Rc::clone(&self.callbacks.on_set_group_staged);
+        let stage_only = matches!(kind, GroupKind::Staged);
+        let is_tracked = matches!(kind, GroupKind::Tracked);
         stage_action.on_click(move |cx, _event| {
             cx.stop_propagation();
             on_focus_check();
-            on_set_group(tracked, next_stage);
+            if stage_only {
+                on_set_group(true, false);
+            } else {
+                on_set_group(is_tracked, true);
+            }
         });
         stage_action.on_mouse(move |cx, event| {
             if matches!(event.kind, MouseEventKind::Down(MouseButton::Left)) {
@@ -1410,10 +1458,20 @@ impl GitChangesPane {
             .child(&stage_action);
 
         let on_focus = Rc::clone(&self.callbacks.on_focus);
-        let on_toggle = Rc::clone(&self.callbacks.on_toggle_group_collapsed);
+        let on_toggle_tracked = Rc::clone(&self.callbacks.on_toggle_group_collapsed);
+        let on_toggle_staged = Rc::clone(&self.callbacks.on_toggle_staged_collapsed);
         header.on_click(move |_cx, _event| {
             on_focus();
-            on_toggle(tracked);
+            match kind {
+                GroupKind::Staged => on_toggle_staged(),
+                GroupKind::Tracked => on_toggle_tracked(true),
+                GroupKind::Untracked => on_toggle_tracked(false),
+            }
+        });
+        header.on_mouse(move |cx, event| {
+            if matches!(event.kind, MouseEventKind::Down(MouseButton::Left)) {
+                cx.stop_propagation();
+            }
         });
 
         header

@@ -84,9 +84,11 @@ fn edit_and_manually_click_save_writes_file_only_when_saved() {
     assert!(dirty.contains("Unsaved changes"), "{dirty}");
     assert_eq!(fs::read_to_string(&file).unwrap(), "hello\nworld\n");
 
-    // Blurring the editor must not auto-save either.
-    app.press("esc");
+    // Clicking another pane blurs the editor but must not auto-save either.
+    app.click(5, 15);
+    app.render();
     assert_eq!(fs::read_to_string(&file).unwrap(), "hello\nworld\n");
+    assert!(app.text().contains("Unsaved changes"));
 
     // Clicking Save writes the draft to disk and clears the dirty state.
     click_text(&app, "Save");
@@ -113,11 +115,11 @@ fn clicking_a_file_line_enters_editor_and_edit_pill_works() {
     assert!(editing.contains("Editing"), "{editing}");
     assert!(editing.contains("Save"), "{editing}");
 
-    // Leave clean editor via Esc (first Esc blur, second Esc exits), then use the Edit pill.
-    app.press("esc");
+    // Leave clean editor with a single Esc, then use the Edit pill.
     app.press("esc");
     let file_view = app.text();
     assert!(file_view.contains("Clean file"), "{file_view}");
+    assert!(!file_view.contains("Editing"), "{file_view}");
     click_text(&app, "Edit");
     let editing_again = app.text();
     assert!(editing_again.contains("Editing"), "{editing_again}");
@@ -126,7 +128,7 @@ fn clicking_a_file_line_enters_editor_and_edit_pill_works() {
 }
 
 #[test]
-fn dirty_editor_blocks_switching_modes_and_discards_nothing_until_saved() {
+fn escape_exits_editor_discarding_unsaved_changes() {
     let dir = temp_dir("dirty_guard");
     let file = dir.join("main.txt");
     fs::write(&file, "one\n").unwrap();
@@ -136,25 +138,90 @@ fn dirty_editor_blocks_switching_modes_and_discards_nothing_until_saved() {
     app.type_text("DRAFT ");
     assert!(app.text().contains("Unsaved changes"));
 
-    // Pressing Esc blurs; pressing Esc again while dirty refuses to leave edit mode.
-    app.press("esc");
-    app.press("esc");
-    let after_esc = app.text();
-    assert!(after_esc.contains("DRAFT one"), "{after_esc}");
-    assert!(after_esc.contains("Unsaved changes"), "{after_esc}");
-
-    // Trying to switch view mode with `d` is blocked while dirty.
+    // Switching modes is still blocked while dirty.
     app.press("d");
     let after_d = app.text();
     assert!(after_d.contains("Unsaved changes"), "{after_d}");
     assert_eq!(fs::read_to_string(&file).unwrap(), "one\n");
 
-    // Save then exit cleanly.
+    // Escape discards the draft immediately and returns to the non-edit view.
+    app.press("esc");
+    let after_esc = app.text();
+    assert!(after_esc.contains("Clean file"), "{after_esc}");
+    assert!(!after_esc.contains("Editing"), "{after_esc}");
+    assert!(!after_esc.contains("Unsaved changes"), "{after_esc}");
+    assert_eq!(fs::read_to_string(&file).unwrap(), "one\n");
+
+    // Re-entering edit mode loads the original file, not the discarded draft.
+    app.press("e");
+    let reentered = app.text();
+    assert!(reentered.contains("one"), "{reentered}");
+    assert!(!reentered.contains("DRAFT"), "{reentered}");
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn enter_keeps_line_indentation_and_tab_inserts_four_spaces() {
+    let dir = temp_dir("indent_tab");
+    let file = dir.join("indent.txt");
+    fs::write(&file, "    line one").unwrap();
+
+    let app = mount_dir(&dir, 120, 30);
+    app.press("e");
+    app.press("end");
+    app.press("enter");
+    app.type_text("line two");
     click_text(&app, "Save");
-    assert_eq!(fs::read_to_string(&file).unwrap(), "DRAFT one\n");
+    assert_eq!(
+        fs::read_to_string(&file).unwrap(),
+        "    line one\n    line two"
+    );
+
+    // Tab inserts four spaces at the cursor.
+    let tab_file = dir.join("tabs.txt");
+    fs::write(&tab_file, "").unwrap();
+    let tab_app = mount_dir(&dir, 120, 30);
+    // Open tabs.txt from the tree if another file auto-opened first.
+    if !tab_app.text().contains("[2] tabs.txt") {
+        let cap = tab_app.render();
+        let (x, y) = find_text_coords(&cap, "tabs.txt").expect("tabs.txt in tree");
+        tab_app.click(x, y);
+        tab_app.render();
+    }
+    tab_app.press("e");
+    tab_app.press("tab");
+    tab_app.type_text("indented");
+    click_text(&tab_app, "Save");
+    assert_eq!(fs::read_to_string(&tab_file).unwrap(), "    indented");
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn escape_from_editor_restores_unified_diff_view() {
+    let dir = temp_dir("restore_mode");
+    git(&dir, &["init", "-b", "main"]);
+    git(&dir, &["config", "user.name", "Test User"]);
+    git(&dir, &["config", "user.email", "test@example.com"]);
+    fs::write(dir.join("lib.rs"), "fn lib() {}\n").unwrap();
+    git(&dir, &["add", "-A"]);
+    git(&dir, &["commit", "-m", "seed"]);
+    fs::write(dir.join("lib.rs"), "fn lib() { let x = 1; }\n").unwrap();
+
+    let app = mount_dir(&dir, 140, 36);
+    assert!(app.text().contains("Unified Diff"), "{}", app.text());
+    app.press("e");
+    assert!(app.text().contains("Editing"), "{}", app.text());
+    app.type_text("DRAFT ");
     app.press("esc");
-    app.press("esc");
-    assert!(app.text().contains("Clean file"), "{}", app.text());
+    let restored = app.text();
+    assert!(restored.contains("Unified Diff"), "{restored}");
+    assert!(!restored.contains("DRAFT"), "{restored}");
+    assert_eq!(
+        fs::read_to_string(dir.join("lib.rs")).unwrap(),
+        "fn lib() { let x = 1; }\n"
+    );
 
     let _ = fs::remove_dir_all(&dir);
 }

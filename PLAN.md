@@ -79,9 +79,9 @@ Visual reference: `prototype.html` (**Boxed** style · **Tokyo Night** theme).
   - VS Code-style colored left gutter bar (`┃`) on modified/added lines.
   - Clicking/pressing `Enter` on a changed line toggles an inline **Change Peek** showing that hunk's diff (with a quick jump to Split Diff).
 - **Simple Editor (`Edit` pill / `e` / click a line):**
-  - Edit plain-text files in place with a multiline `Textarea` and syntax highlighting.
+  - Edit plain-text files in place with a multiline `Textarea` and syntax highlighting; `Tab` inserts 4 spaces and `Enter` carries over the current line's indentation.
   - Changes stay in memory and are **never auto-saved**; clicking the `Save` button writes the file to disk and refreshes Git status.
-  - `Esc` blurs/leaves the editor; unsaved changes block switching files or view modes until saved (toast: "Unsaved changes — click Save first").
+  - `Esc` leaves the editor immediately without saving, discards any draft, and restores the previous non-edit view; unsaved changes block switching files or view modes until saved or discarded with `Esc`.
 - **Guardrails:**
   - Binary detection (null-byte check in first 8 KB) and max preview size cap (`2 MB`) with a clear notice instead of freezing.
 
@@ -98,7 +98,7 @@ Visual reference: `prototype.html` (**Boxed** style · **Tokyo Night** theme).
   - Status filter: `All`, `Modified`, `Added`, `Deleted`, `Untracked`.
   - `View Diff +N -M` opens one combined unified diff for the current scope in Pane `[2]` (untracked files are synthesized as added-file diffs).
   - `Stage All` split button: the main click stages everything; the chevron menu offers `Stage All` / `Unstage All`.
-- **Grouped list:** collapsible `Tracked` / `Untracked` sections with counts, merged one row per path, colored square status icons, per-file `+` / `−` staging buttons, and `+N -M` stats.
+- **Grouped list:** collapsible `Staged` / `Tracked` / `Untracked` sections with counts, merged one row per path, colored square status icons, per-file `+` / `−` staging buttons, and `+N -M` stats. Staged files move into the top `Staged` section; the `Staged` scope in the `Uncommitted` dropdown also filters to them.
 - Selecting any item opens its diff in Pane `[2]` and syncs selection in Pane `[1]`.
 - **Stage / Unstage:**
   - Toggle single file with `Space`, the row `+`/`−` button, or the section `+`/`−` button.
@@ -130,7 +130,7 @@ Visual reference: `prototype.html` (**Boxed** style · **Tokyo Night** theme).
 | `a` / `u` | Changes | Stage all / unstage all |
 | `c` | Global (Git repo) | Focus commit message box |
 | `Ctrl+Enter` | Commit box | Commit staged (or stage all & commit) |
-| `Esc` | Commit box / Peek / History | Exit commit input, close inline hunk peek, or return to the commit list |
+| `Esc` | Editor / Commit box / Peek / History | Discard/leave editor, exit commit input, close inline hunk peek, or return to the commit list |
 | `r` | Global | Refresh file tree and Git status |
 | `q` / `Ctrl+c` | Global (non-input) | Quit |
 

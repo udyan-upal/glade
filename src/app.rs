@@ -205,12 +205,14 @@ pub struct AppState {
     pub editor_active: bool,
     pub editor_dirty: bool,
     pub editor_focused: bool,
+    editor_return_mode: Option<ViewMode>,
     // --- Changes tab controls ---
     pub change_scope: ChangeScope,
     pub change_filter: ChangeFilter,
     pub commit_mode: CommitMode,
     pub open_menu: Option<RightMenu>,
     pub commit_expanded: bool,
+    pub staged_collapsed: bool,
     pub tracked_collapsed: bool,
     pub untracked_collapsed: bool,
 }
@@ -254,11 +256,13 @@ impl AppState {
             editor_active: false,
             editor_dirty: false,
             editor_focused: false,
+            editor_return_mode: None,
             change_scope: ChangeScope::Uncommitted,
             change_filter: ChangeFilter::All,
             commit_mode: CommitMode::Tracked,
             open_menu: None,
             commit_expanded: false,
+            staged_collapsed: false,
             tracked_collapsed: false,
             untracked_collapsed: false,
         };
@@ -412,16 +416,31 @@ impl AppState {
         for row in &mut rows {
             row.partially_staged = row.staged && row.partially_staged;
         }
-        rows.sort_by(|a, b| b.tracked.cmp(&a.tracked).then_with(|| a.path.cmp(&b.path)));
+        let group_rank = |row: &ChangeRow| {
+            if row.staged {
+                0
+            } else if row.tracked {
+                1
+            } else {
+                2
+            }
+        };
+        rows.sort_by(|a, b| {
+            group_rank(a)
+                .cmp(&group_rank(b))
+                .then_with(|| a.path.cmp(&b.path))
+        });
         rows
     }
 
-    /// Rows currently visible after collapsing the Tracked/Untracked groups.
+    /// Rows currently visible after collapsing the Staged/Tracked/Untracked groups.
     pub fn visible_change_rows(&self) -> Vec<ChangeRow> {
         self.change_rows()
             .into_iter()
             .filter(|row| {
-                if row.tracked {
+                if row.staged {
+                    !self.staged_collapsed
+                } else if row.tracked {
                     !self.tracked_collapsed
                 } else {
                     !self.untracked_collapsed
@@ -430,11 +449,16 @@ impl AppState {
             .collect()
     }
 
-    /// `(tracked, untracked)` counts for the group headers.
-    pub fn change_group_counts(&self) -> (usize, usize) {
+    /// `(staged, tracked, untracked)` counts for the group headers.
+    pub fn change_group_counts(&self) -> (usize, usize, usize) {
         let rows = self.change_rows();
-        let tracked = rows.iter().filter(|row| row.tracked).count();
-        (tracked, rows.len() - tracked)
+        let staged = rows.iter().filter(|row| row.staged).count();
+        let tracked = rows.iter().filter(|row| !row.staged && row.tracked).count();
+        let untracked = rows
+            .iter()
+            .filter(|row| !row.staged && !row.tracked)
+            .count();
+        (staged, tracked, untracked)
     }
 
     /// Total `+additions`/`-deletions` for the View Diff action.
@@ -484,6 +508,11 @@ impl AppState {
         } else {
             self.untracked_collapsed = !self.untracked_collapsed;
         }
+        self.fix_cursor();
+    }
+
+    pub fn toggle_staged_collapsed(&mut self) {
+        self.staged_collapsed = !self.staged_collapsed;
         self.fix_cursor();
     }
 
@@ -900,6 +929,9 @@ impl AppState {
             return false;
         }
         if let Some(doc) = self.viewer.as_mut() {
+            if !self.editor_active {
+                self.editor_return_mode = Some(doc.mode);
+            }
             doc.mode = ViewMode::File;
             doc.peek_hunk_id = None;
         }
@@ -935,16 +967,27 @@ impl AppState {
         true
     }
 
-    /// Leave edit mode when there are no unsaved changes.
-    pub fn exit_editing(&mut self) -> bool {
-        if self.editor_dirty {
-            self.toast = Some("Unsaved changes — click Save first".to_string());
-            return false;
-        }
+    /// Leave edit mode without saving, discarding any unsaved draft and restoring the
+    /// previous non-edit view mode.
+    pub fn exit_editing(&mut self) {
+        let had_dirty = self.editor_dirty;
+        let return_mode = self.editor_return_mode.take().unwrap_or(ViewMode::File);
         self.editor_active = false;
         self.editor_focused = false;
+        self.editor_dirty = false;
+        if let Some(doc) = self.viewer.as_mut() {
+            let has_text = matches!(doc.content, FileLoadResult::Text(_));
+            let has_diff = doc.diff.is_some();
+            let restore = match return_mode {
+                ViewMode::Preview => is_markdown_path(&doc.rel_path) && has_text,
+                ViewMode::SplitDiff | ViewMode::UnifiedDiff => has_diff,
+                ViewMode::File => true,
+            };
+            doc.mode = if restore { return_mode } else { ViewMode::File };
+            doc.peek_hunk_id = None;
+        }
+        self.toast = had_dirty.then(|| "edit cancelled — changes discarded".to_string());
         self.refresh_git_and_viewer();
-        true
     }
 
     /// Explicitly switch viewer mode. Shows a toast if a mode is unavailable for the file.
@@ -960,6 +1003,8 @@ impl AppState {
         if self.editor_active {
             self.editor_active = false;
             self.editor_focused = false;
+            self.editor_dirty = false;
+            self.editor_return_mode = None;
         }
         let is_markdown = is_markdown_path(&doc.rel_path);
         let has_text = matches!(doc.content, FileLoadResult::Text(_));
@@ -1418,6 +1463,7 @@ impl AppState {
             self.editor_active = false;
             self.editor_dirty = false;
             self.editor_focused = false;
+            self.editor_return_mode = None;
         }
         let status = repo_rel
             .as_deref()
@@ -1708,7 +1754,7 @@ mod tests {
                 ("u.txt", false, false)
             ]
         );
-        assert_eq!(state.change_group_counts(), (2, 1));
+        assert_eq!(state.change_group_counts(), (0, 2, 1));
 
         state.set_change_filter(ChangeFilter::Deleted);
         let deleted: Vec<String> = state

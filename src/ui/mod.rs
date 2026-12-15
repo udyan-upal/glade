@@ -47,7 +47,7 @@ impl UiController {
             state.focus == FocusPane::Viewer,
         );
         let rows = state.change_rows();
-        let (tracked_count, untracked_count) = state.change_group_counts();
+        let (staged_count, tracked_count, untracked_count) = state.change_group_counts();
         let totals = state.change_totals();
         self.git_changes.render(
             &self.app,
@@ -59,6 +59,7 @@ impl UiController {
                 right_tab: state.right_tab,
                 history: &state.history,
                 rows: &rows,
+                staged_count,
                 tracked_count,
                 untracked_count,
                 totals,
@@ -67,6 +68,7 @@ impl UiController {
                 commit_mode: state.commit_mode,
                 open_menu: state.open_menu,
                 commit_expanded: state.commit_expanded,
+                staged_collapsed: state.staged_collapsed,
                 tracked_collapsed: state.tracked_collapsed,
                 untracked_collapsed: state.untracked_collapsed,
             },
@@ -201,14 +203,32 @@ impl UiController {
                 return;
             }
             if key.matches("esc") {
-                self.state.borrow_mut().editor_focused = false;
+                {
+                    let mut state = self.state.borrow_mut();
+                    state.editor_focused = false;
+                    if state.editor_active {
+                        state.exit_editing();
+                    }
+                }
                 self.app.blur();
                 self.render_all();
                 cx.stop_propagation();
                 cx.prevent_default();
                 return;
             }
-            if key.matches("tab") || key.matches("shift+tab") {
+            if key.matches("enter") {
+                self.viewer.editor_insert_newline();
+                cx.stop_propagation();
+                cx.prevent_default();
+                return;
+            }
+            if key.matches("tab") {
+                self.viewer.editor_insert_tab();
+                cx.stop_propagation();
+                cx.prevent_default();
+                return;
+            }
+            if key.matches("shift+tab") {
                 cx.stop_propagation();
                 cx.prevent_default();
                 return;
@@ -831,6 +851,7 @@ pub fn mount(app: &App, state: AppState) {
         let w_view_diff = weak.clone();
         let w_group_stage = weak.clone();
         let w_group_collapse = weak.clone();
+        let w_staged_collapse = weak.clone();
         let w_push = weak.clone();
         let w_commit_mode = weak.clone();
         let w_expand = weak.clone();
@@ -965,6 +986,12 @@ pub fn mount(app: &App, state: AppState) {
                 on_toggle_group_collapsed: Rc::new(move |tracked| {
                     if let Some(ctrl) = w_group_collapse.upgrade() {
                         ctrl.state.borrow_mut().toggle_group_collapsed(tracked);
+                        ctrl.render_all();
+                    }
+                }),
+                on_toggle_staged_collapsed: Rc::new(move || {
+                    if let Some(ctrl) = w_staged_collapse.upgrade() {
+                        ctrl.state.borrow_mut().toggle_staged_collapsed();
                         ctrl.render_all();
                     }
                 }),

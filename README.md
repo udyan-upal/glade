@@ -28,14 +28,14 @@ Built with **Rust** + [OpenTUI](https://opentui.com/docs/bindings/rust/) (`v0.9.
   - **Split Diff:** VS Code-style side-by-side view (`HEAD` vs Working Tree) with aligned lines, red/green gutters, spacer cells, and inline word-level highlights.
   - **Unified Diff:** Compact inline diff with `@@` hunk headers and old/new line numbers. This is the default view when you open a modified file (press `d` to cycle).
   - **File View:** Tree-sitter syntax highlighting, line numbers, VS Code-style colored git gutter bars, and click/`Enter` inline hunk peeks.
-  - **Simple Editor:** click the `Edit` pill, press `e`, or click a line in File view to edit the file in place with syntax highlighting. Changes are kept in memory until you click the **`Save`** button — there is no auto-save. `Esc` blurs/leaves the editor, and unsaved changes block switching files or modes until saved.
+  - **Simple Editor:** click the `Edit` pill, press `e`, or click a line in File view to edit the file in place with syntax highlighting. `Tab` inserts 4 spaces and `Enter` keeps the current line's indentation. Changes are kept in memory until you click the **`Save`** button — there is no auto-save. Press `Esc` to leave edit mode without saving (discarding any draft) and return to the previous non-edit view; unsaved changes block switching files or modes until saved or discarded with `Esc`.
   - **Markdown Preview:** `.md` files show a `Preview` pill in the viewer header; click it or press `p` to render headings, lists, task boxes, tables, links, and syntax-highlighted fenced code. Click again to return to the previous view.
   - Safe guardrails for binary files and files larger than 2 MiB.
 - **`[3]` Changes, History & Commit:**
   - Tab bar `Changes (N) | History`; press `g` (or click a tab) to switch between the working tree and commit log.
   - **History:** Newest-first commit list with short hash, subject, and relative date. Click a commit (or press `Enter`) to see its `N files changed`, then click a file to open the **parent-vs-commit** diff in Pane `[2]`. The commit diff is pinned so the 5-second auto-refresh never replaces it; `Esc`/`h` returns to the commit list.
   - **Changes:** `Uncommitted` scope dropdown (Uncommitted / Staged / Unstaged), a status filter (`All`, `Modified`, `Added`, `Deleted`, `Untracked`), `View Diff +N -M` for the whole working tree, and a `Stage All` split menu.
-  - Rows are grouped into collapsible **Tracked** / **Untracked** sections with counts, colored square status icons (`⊟` modified, `⊞` added/untracked, `⊠` deleted), per-file `+` / `−` staging buttons, and `+N -M` stats.
+  - Rows are grouped into collapsible **Staged** / **Tracked** / **Untracked** sections with counts, colored square status icons (`⊟` modified, `⊞` added/untracked, `⊠` deleted), per-file `+` / `−` staging buttons, and `+N -M` stats. Clicking `+` moves a file into the **Staged** section; `−` unstages it, and the `Staged` section collapses with its header chevron (or use the `Uncommitted` scope dropdown → `Staged` to filter to staged files only).
   - Stage/unstage single files (`Space` or the row `+`/`−` button, or the section `+`/`−` button) or all files (`a`/`u` or the `Stage All` menu).
   - **Branch bar:** `⎇ branch` and an `↑ N Push` split button (offers `Publish branch` when no upstream is configured).
   - Docked commit box (`c` to focus, `Ctrl+Enter` or click to commit) with an expand toggle, a `Commit Tracked` / `Commit All` split menu (tracked-only by default, so untracked files are not swept in), and a latest-commit `Copy` button for the short hash.
@@ -117,7 +117,7 @@ glade --version         # print version
 | `a` / `u` | Changes | Stage all / unstage all |
 | `c` | Global (Git repo) | Focus commit message box |
 | `Ctrl+Enter` | Commit box | Commit staged changes (or stage all & commit) |
-| `Esc` | Commit box / Peek / History | Exit commit input, close inline hunk peek, or return from a commit detail to the commit list |
+| `Esc` | Editor / Commit box / Peek / History | Discard/leave editor, exit commit input, close inline hunk peek, or return from a commit detail to the commit list |
 | `r` | Global | Force immediate refresh |
 | `q` / `Ctrl+c` | Global (non-input) | Quit |
 
