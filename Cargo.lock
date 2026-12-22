@@ -197,8 +197,8 @@ checksum = "9f7c3e4beb33f85d45ae3e3a1792185706c8e16d043238c593331cc7cd313b50"
 
 [[package]]
 name = "opentui"
-version = "0.9.17"
-source = "git+https://github.com/anomalyco/opentui?tag=v0.9.17#cb9e089dc7df546336f04580886bb3277e4ac7bd"
+version = "0.9.19"
+source = "git+https://github.com/anomalyco/opentui?tag=v0.9.19#56d37916b2f37f72271c2b557e18b9221ef5dabd"
 dependencies = [
  "libc",
  "opentui-sys",
@@ -208,13 +208,14 @@ dependencies = [
  "tree-sitter-rust",
  "tree-sitter-typescript",
  "tree-sitter-zig",
+ "unicode-segmentation",
  "windows-sys",
 ]
 
 [[package]]
 name = "opentui-sys"
-version = "0.9.17"
-source = "git+https://github.com/anomalyco/opentui?tag=v0.9.17#cb9e089dc7df546336f04580886bb3277e4ac7bd"
+version = "0.9.19"
+source = "git+https://github.com/anomalyco/opentui?tag=v0.9.19#56d37916b2f37f72271c2b557e18b9221ef5dabd"
 
 [[package]]
 name = "plist"
@@ -524,6 +525,12 @@ name = "unicode-ident"
 version = "1.0.27"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "a2c754d6c33795a1c324727428e5a7dedb5b06195f9890bdbcba760d3e246563"
+
+[[package]]
+name = "unicode-segmentation"
+version = "1.14.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "8d309bcbf7a8c8c9b320728bfe9b8c49c0f177e26fd5bff47528db4cb7df8ddc"
 
 [[package]]
 name = "walkdir"
